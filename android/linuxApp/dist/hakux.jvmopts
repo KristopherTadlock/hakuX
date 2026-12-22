@@ -1,0 +1,46 @@
+# Java's options, one a line. Those after [small], [medium] or [large] are for
+# devices with that much memory (hakux.c memory_tier: under 1.5 GB, under
+# 3.5 GB, more; HAKUX_TIER=<name> chooses one).
+
+# A handheld's few cores and little memory: the collector with no threads of
+# its own, and the quick compiler alone (the screens gain nothing from the other).
+-XX:+UseSerialGC
+-XX:TieredStopAtLevel=1
+-XX:-UsePerfData
+-Xss512k
+# give the heap back after a big list has been scanned
+-XX:MinHeapFreeRatio=10
+-XX:MaxHeapFreeRatio=30
+-XX:+ExitOnOutOfMemoryError
+-Djava.awt.headless=true
+-Dfile.encoding=UTF-8
+-Dsun.stdout.encoding=UTF-8
+# the class archive: written at a mode's first end, used from then on
+-Xshare:auto
+-XX:+AutoCreateSharedArchive
+-Xlog:disable
+-Xlog:all=error:stderr
+
+[small]
+-Xms16m
+-Xmx128m
+-XX:MaxMetaspaceSize=96m
+-XX:ReservedCodeCacheSize=32m
+-XX:MaxDirectMemorySize=32m
+-Dkotlinx.coroutines.io.parallelism=8
+
+[medium]
+-Xms24m
+-Xmx256m
+-XX:MaxMetaspaceSize=128m
+-XX:ReservedCodeCacheSize=48m
+-XX:MaxDirectMemorySize=64m
+-Dkotlinx.coroutines.io.parallelism=16
+
+[large]
+-Xms32m
+-Xmx384m
+-XX:MaxMetaspaceSize=160m
+-XX:ReservedCodeCacheSize=64m
+-XX:MaxDirectMemorySize=96m
+-Dkotlinx.coroutines.io.parallelism=32

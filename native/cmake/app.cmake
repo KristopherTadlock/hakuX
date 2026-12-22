@@ -22,6 +22,10 @@ if(NOT ANDROID)
   target_include_directories(hakux-game PRIVATE "${NC_DEPS}/stb")
   set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/app/ui/stb.c" PROPERTIES COMPILE_OPTIONS -w)
   target_link_options(hakux-game PRIVATE -Wl,--gc-sections)
+  # The release brings its libSDL3 beside the program, and no C++ library: the
+  # image's may be older.
+  target_link_options(hakux-game PRIVATE -static-libstdc++ -static-libgcc)
+  set_target_properties(hakux-game PROPERTIES INSTALL_RPATH "$ORIGIN")
   target_compile_options(hakux-game PRIVATE -Wall -Wno-unused-parameter)
   install(TARGETS hakux-game RUNTIME DESTINATION lib)
   return()

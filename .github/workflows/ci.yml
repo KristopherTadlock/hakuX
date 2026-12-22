@@ -5,6 +5,7 @@ name: ci
 on:
   push:
     branches: ["linux/**", "thimsy/**"]
+    tags: ["linux-v*"]
   pull_request:
   workflow_dispatch:
 
@@ -84,10 +85,55 @@ jobs:
           readelf -d build/linux/hakux-game | grep NEEDED
           build/linux/hakux-game; test $? -eq 1     # its usage: it loads and starts
         shell: bash {0}
+      - name: What the app's job needs
+        run: |
+          cmake --install build/linux --strip --prefix "$RUNNER_TEMP/out/game"
+          cp -L "$RUNNER_TEMP/prefix/lib/libSDL3.so.0" "$RUNNER_TEMP/out/"
+          cp -r "$RUNNER_TEMP/deps/roboto" "$RUNNER_TEMP/out/"
+          if [ -d "$RUNNER_TEMP/deps/stb" ]; then install -D "$RUNNER_TEMP/deps/stb/LICENSE" "$RUNNER_TEMP/out/stb/LICENSE"; fi
+          tar -C "$RUNNER_TEMP/out" -cf native-linux.tar .
       - uses: actions/upload-artifact@v4
         with:
           name: hakux-game-linux-arm64
-          path: build/linux/hakux-game
+          path: native-linux.tar
+
+  linux-app:
+    if: github.repository != 'rfandango/hakuX'
+    needs: linux
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libsdl2-dev libegl1 libgles2 libgl1-mesa-dri
+      - uses: actions/download-artifact@v4
+        with:
+          name: hakux-game-linux-arm64
+      - run: mkdir "$RUNNER_TEMP/native" && tar -C "$RUNNER_TEMP/native" -xf native-linux.tar
+      - name: Tests and the release
+        run: |
+          cd android
+          bash ./gradlew --no-daemon -Dorg.gradle.java.home="$JAVA_HOME" -Phakux.linux=true \
+            -Phakux.game="$RUNNER_TEMP/native/game" -Phakux.sdl3="$RUNNER_TEMP/native/libSDL3.so.0" \
+            -Phakux.deps="$RUNNER_TEMP/native" -Phakux.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --continue :linuxApp:testSupervisor :linuxApp:test :linuxApp:tarball
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakux-linux-aarch64
+          path: android/linuxApp/build/dist/*.tar.gz
+          compression-level: 0
+      - name: The release runs, with no display
+        run: android/linuxApp/src/test/sh/smoke.sh android/linuxApp/build/dist/*.tar.gz smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: smoke
 
   android:
     if: github.repository != 'rfandango/hakuX'
@@ -115,3 +161,42 @@ jobs:
           cd android
           bash ./gradlew --no-daemon -Dorg.gradle.java.home="$JAVA_HOME" assembleDebug \
           :app:testDebugUnitTest :shared:testDebugUnitTest :shared:jvmTest
+
+  # A tag linux-v<version>: the tarball the linux-app job tested, as a release
+  # of the fork. The log has the hashes Thimsy OS's package pins.
+  release:
+    if: startsWith(github.ref, 'refs/tags/linux-v') && github.repository != 'rfandango/hakuX'
+    needs: [tests, kotlin, linux-app, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hakux-linux-aarch64
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#linux-v}
+          tarball=hakux-$version-linux-aarch64.tar.gz
+          test -f "$tarball"     # the tag is the app's version
+          curl -fsSL --retry 3 -o "hakux-$version-source.tar.gz" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/archive/$GITHUB_REF_NAME/hakux-$version-source.tar.gz"
+          sha256sum "$tarball" > SHA256SUMS
+          mkdir tree && tar -C tree --strip-components=1 -xf "$tarball"
+          echo "== hashes"
+          sha256sum "$tarball" "hakux-$version-source.tar.gz"
+          (cd tree && sha256sum share/hakux/licenses/*.txt share/hakux/SOURCE.txt)
+          cat > notes.md <<EOF
+          hakuX $version for arm64 Linux handhelds with no window system, made for Thimsy OS
+          from this fork. Not an official hakuX release. It is built and tested without a
+          display; no device has run it yet.
+
+          It needs glibc 2.39, SDL2, EGL and OpenGL ES, and a Vulkan 1.1 driver with
+          VK_EXT_image_drm_format_modifier and VK_EXT_external_memory_dma_buf.
+          Source: this tag. Licences: share/hakux/licenses in the tarball.
+          EOF
+          gh release create "$GITHUB_REF_NAME" "$tarball" SHA256SUMS -R "$GITHUB_REPOSITORY" \
+            --prerelease --title "hakuX $version for Linux" --notes-file notes.md

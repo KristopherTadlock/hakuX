@@ -1,0 +1,11 @@
+# The Java modules in the shipped runtime: what jdeps finds in our jars
+# (:linuxApp:checkModules says so when one is missing), and those only named at
+# run time.
+java.base
+java.desktop          # Skiko and Compose name java.awt classes; nothing of it is shown
+java.instrument       # kotlinx.coroutines' debug probes name it
+java.logging
+java.management
+java.xml
+jdk.crypto.ec         # https, for the compatibility list and covers (run time only)
+jdk.unsupported       # sun.misc.Signal, Unsafe

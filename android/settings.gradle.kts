@@ -17,3 +17,5 @@ rootProject.name = "hakuX"
 if (providers.gradleProperty("hakux.linux").orNull != "true") include(":app")
 // The screens, view models and data the Android app and the Linux one share.
 include(":shared")
+// Its window, input and release on Linux.
+include(":linuxApp")
