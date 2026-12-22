@@ -3,6 +3,7 @@ package com.rfandango.haku_x
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -471,6 +472,17 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
 
   /** SDL's window style stays full screen: its windowed start showed the status bar for a moment. */
   override fun keepFullscreen() = true
+
+  /**
+   * A change of the display (another density or size: a move to a monitor,
+   * a monitor's new mode) keeps the game (the manifest's configChanges): the
+   * surface takes the new size (SDL's surfaceChanged). Logged, to tell such a
+   * change from what ends a game.
+   */
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    Log.i(TAG, "configuration: ${newConfig.screenWidthDp}x${newConfig.screenHeightDp} dp at ${newConfig.densityDpi} dpi")
+  }
 
   private fun hideSystemBars() {
     if (Build.VERSION.SDK_INT >= 30) {
