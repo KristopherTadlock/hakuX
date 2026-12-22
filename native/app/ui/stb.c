@@ -1,6 +1,6 @@
 /*
  * hakuX native core, Linux's in-game menu — the stb libraries' code
- * (NC_DEPS/stb, public domain): glyphs, and the savestates' JPEG pictures.
+ * (NC_DEPS/stb, MIT): glyphs, and the savestates' JPEG pictures.
  */
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
