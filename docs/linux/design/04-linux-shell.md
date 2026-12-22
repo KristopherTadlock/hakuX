@@ -38,7 +38,8 @@ As the run contract (01) has them. The supervisor is the only one that stays:
   one that comes between two children ends the run too.
 - A supervisor that dies takes its child along (`PR_SET_PDEATHSIG`): nothing is
   left holding the display.
-- `prepare` loads no Compose, Skia or SDL class; the smoke test checks that.
+- `prepare` loads no Compose, Skia or SDL class: `Main.kt` names those only in the
+  library's own function.
 - The tree is only read. All that is written is under `HAKUX_HOME`.
 
 ## The window
@@ -114,6 +115,10 @@ for the first time, and starts from it afterwards. The id is of `VERSION`:
 another version's archives are deleted. The first end of each mode takes that
 much longer.
 
+Measured in CI (an Arm server, software OpenGL ES, the placeholder screen at
+640x480): the first frame after 5.1 s without the archive and 0.54 s with it, then 183 MB PSS,
+87 MB of it anonymous.
+
 ## The release
 
 `:linuxApp:tarball` makes it, on an arm64 Linux:
@@ -128,7 +133,8 @@ much longer.
 
 `bin/hakux` finds the rest from its own real path, so a link to it works. The
 font is Roboto (OFL 1.1), one variable file for the screens and the game's menu.
-`hakux-game` has libstdc++ and libgcc inside, and finds SDL3 beside itself.
+`hakux-game` has libstdc++ and libgcc inside, and finds SDL3 beside itself. A
+licence's file is its name in small letters, `<name>.txt`.
 
 What the image has to have, and `dist/check_elf.py` allows, for a glibc of 2.39
 or newer:
@@ -167,6 +173,8 @@ CI's `linux-app` job, on arm64:
 
 ## Known gaps
 
+- The shared screens are not in it yet: `PlaceholderApp.kt` stands for
+  `LinuxApp` (03), and `prepare` fails until `PrepareRun` is called.
 - No device has run it. Not seen yet: KMSDRM with a Mali GPU, Thimsy's rotation
   and Quick Menu over the app, Nano's keyboard, real gamepads and touch.
 - The Quick Menu over a screen at rest relies on the hook showing it over the
