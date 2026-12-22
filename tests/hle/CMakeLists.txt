@@ -55,6 +55,18 @@ hle_test(test_apu_hrtf)
 hle_test(test_cheats)
 hle_test(test_linux_rules)
 hle_test(test_vkcompat)
+# The Linux program's in-game menu, and pictures of all of it to look at:
+#   ui_shots <font.ttf> <folder>
+hle_test(test_linux_ui)
+target_sources(test_linux_ui PRIVATE ${REPO_ROOT}/native/app/pad_map.c ${REPO_ROOT}/native/app/ui/menu.c
+  ${REPO_ROOT}/native/app/ui/runfile.c)
+target_link_libraries(test_linux_ui m)
+add_executable(ui_shots ui_shots.c ${REPO_ROOT}/native/app/pad_map.c ${REPO_ROOT}/native/app/ui/canvas.c
+  ${REPO_ROOT}/native/app/ui/draw.c ${REPO_ROOT}/native/app/ui/menu.c ${REPO_ROOT}/native/app/ui/runfile.c
+  ${REPO_ROOT}/native/app/ui/stb.c)
+target_include_directories(ui_shots PRIVATE ${NC_DEPS}/stb)
+target_link_libraries(ui_shots m)
+set_source_files_properties(${REPO_ROOT}/native/app/ui/stb.c PROPERTIES COMPILE_OPTIONS -w)
 # vk/compat_map.h: the Khronos headers alone (SDL3's copy)
 target_include_directories(test_vkcompat PRIVATE ${NC_DEPS}/SDL3/src/video/khronos)
 target_compile_definitions(test_vkcompat PRIVATE VK_NO_PROTOTYPES)

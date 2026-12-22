@@ -28,6 +28,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <unistd.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -36,7 +37,7 @@
 #define FLIP_LOST_NS 1000000000ll       /* a flip whose event never came: the mode set again */
 
 typedef struct KmsBuf {
-    uint32_t handle, fb;
+    uint32_t handle, fb, pitch;
     VkImage img;
     VkDeviceMemory mem;
 } KmsBuf;
@@ -54,7 +55,7 @@ struct HleWindow {
     int next;                   /* flipped to, its event not come yet, or -1 */
     int64_t next_ns;            /* when that flip was asked for */
     /* the image the run before this one left on screen (hle_kms_hand_over) */
-    uint32_t held_fb, held_handle;
+    uint32_t held_fb, held_handle, held_pitch;
 };
 
 static struct {
@@ -160,10 +161,11 @@ struct HleWindow *hle_kms_open(void)
     w->fd = -1;
     /* a title's reboot: the card as the run before had it, its last image up */
     const char *kept = getenv("HAKUX_KMS_KEPT");
-    unsigned fb, handle;
-    if (kept && sscanf(kept, "%d:%u:%u", &w->fd, &fb, &handle) == 3 && fcntl(w->fd, F_SETFD, FD_CLOEXEC) == 0) {
+    unsigned fb, handle, pitch;
+    if (kept && sscanf(kept, "%d:%u:%u:%u", &w->fd, &fb, &handle, &pitch) == 4 && fcntl(w->fd, F_SETFD, FD_CLOEXEC) == 0) {
         w->held_fb = fb;
         w->held_handle = handle;
+        w->held_pitch = pitch;
     } else {
         /* open(), as the hook's: it gives the game its screen's lease here */
         const char *card = getenv("HAKUX_DRM_CARD");
@@ -197,7 +199,7 @@ void hle_kms_hand_over(struct HleWindow *w)
         }
     }
     char v[64];
-    snprintf(v, sizeof(v), "%d:%u:%u", w->fd, b->fb, b->handle);
+    snprintf(v, sizeof(v), "%d:%u:%u:%u", w->fd, b->fb, b->handle, b->pitch);
     if (fcntl(w->fd, F_SETFD, 0) == 0) {
         setenv("HAKUX_KMS_KEPT", v, 1);
     }
@@ -212,6 +214,109 @@ bool hle_kms_wait_vblank(struct HleWindow *w, uint64_t *ns)
         return false;
     }
     *ns = (uint64_t)vb.reply.tval_sec * 1000000000ull + (uint64_t)vb.reply.tval_usec * 1000ull;
+    return true;
+}
+
+bool hle_kms_held(const struct HleWindow *w)
+{
+    return w && w->held_fb != 0;
+}
+
+/* A dumb buffer in this process's memory; NULL: it can't be. */
+static void *map_dumb(struct HleWindow *w, uint32_t handle, size_t size, int prot)
+{
+    uint64_t at;
+    if (drmModeMapDumbBuffer(w->fd, handle, &at) != 0) {
+        return NULL;
+    }
+    void *p = mmap(NULL, size, prot, MAP_SHARED, w->fd, (off_t)at);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+uint8_t *hle_kms_read(struct HleWindow *w, uint32_t *pw, uint32_t *ph)
+{
+    uint32_t handle = w->held_handle, pitch = w->held_fb ? w->held_pitch : 0;
+    if (w->lit && w->front >= 0) {
+        const KmsBuf *b = &w->buf[w->next >= 0 ? w->next : w->front];
+        handle = b->handle;
+        pitch = b->pitch;
+    }
+    if (!pitch) {
+        return NULL;
+    }
+    const size_t size = (size_t)pitch * w->mode.vdisplay;
+    const uint8_t *px = map_dumb(w, handle, size, PROT_READ);
+    uint32_t pwid, phei;
+    hle_wsi_size(w, &pwid, &phei);
+    uint8_t *out = px ? malloc((size_t)pwid * phei * 3) : NULL;
+    uint8_t *line = out ? malloc(pitch) : NULL;
+    if (line) {
+        /* by the buffer's lines, each copied out at once: uncached memory */
+        for (uint32_t by = 0; by < w->mode.vdisplay; by++) {
+            memcpy(line, px + (size_t)by * pitch, (size_t)w->mode.hdisplay * 4);
+            for (uint32_t bx = 0; bx < w->mode.hdisplay; bx++) {
+                uint32_t x, y;          /* (the turn back is the other way round) */
+                kms_pixel(4 - w->turn, w->mode.hdisplay, w->mode.vdisplay, bx, by, &x, &y);
+                uint8_t *o = out + ((size_t)y * pwid + x) * 3;
+                const uint8_t *s = line + bx * 4;
+                o[0] = s[2];
+                o[1] = s[1];
+                o[2] = s[0];
+            }
+        }
+        *pw = pwid;
+        *ph = phei;
+    } else {
+        free(out);
+        out = NULL;
+    }
+    free(line);
+    if (px) {
+        munmap((void *)px, size);
+    }
+    return out;
+}
+
+bool hle_kms_show(struct HleWindow *w, const uint8_t *rgba)
+{
+    static uint32_t s_fb, s_handle;     /* the picture before this one */
+    uint32_t handle, pitch, fb = 0, ww, wh;
+    uint64_t size;
+    if (drmModeCreateDumbBuffer(w->fd, w->mode.hdisplay, w->mode.vdisplay, 32, 0, &handle, &pitch, &size) != 0) {
+        return false;
+    }
+    const uint32_t handles[4] = { handle }, pitches[4] = { pitch }, offsets[4] = { 0 };
+    uint8_t *px = map_dumb(w, handle, (size_t)size, PROT_WRITE);
+    hle_wsi_size(w, &ww, &wh);
+    for (uint32_t y = 0; px && y < wh; y++) {
+        for (uint32_t x = 0; x < ww; x++) {
+            uint32_t bx, by;
+            kms_pixel(w->turn, ww, wh, x, y, &bx, &by);
+            const uint8_t *s = rgba + ((size_t)y * ww + x) * 4;
+            const uint8_t v[4] = { s[2], s[1], s[0], 0 };
+            memcpy(px + (size_t)by * pitch + bx * 4, v, 4);
+        }
+    }
+    bool ok = px && drmModeAddFB2(w->fd, w->mode.hdisplay, w->mode.vdisplay, DRM_FORMAT_XRGB8888, handles, pitches,
+                                  offsets, &fb, 0) == 0;
+    if (px) {
+        munmap(px, (size_t)size);
+    }
+    ok = ok && drmModeSetCrtc(w->fd, w->crtc, fb, 0, 0, &w->conn, 1, &w->mode) == 0;
+    if (!ok) {
+        KMS_LOG("display: no picture without the GPU: %s", strerror(errno));
+        if (fb) {
+            drmModeRmFB(w->fd, fb);
+        }
+        drmModeDestroyDumbBuffer(w->fd, handle);
+        return false;
+    }
+    if (s_fb) {
+        drmModeRmFB(w->fd, s_fb);
+        drmModeDestroyDumbBuffer(w->fd, s_handle);
+    }
+    s_fb = fb;
+    s_handle = handle;
     return true;
 }
 
@@ -348,6 +453,7 @@ static bool make_buf(struct HleWindow *win, KmsBuf *b, uint32_t w, uint32_t h, V
         KMS_LOG("display: no %ux%u buffer: %s", w, h, strerror(errno));
         return false;
     }
+    b->pitch = pitch;
     const uint32_t handles[4] = { b->handle }, pitches[4] = { pitch }, offsets[4] = { 0 };
     if (drmModeAddFB2(win->fd, w, h, DRM_FORMAT_XRGB8888, handles, pitches, offsets, &b->fb, 0) != 0) {
         KMS_LOG("display: the buffer can't be shown: %s", strerror(errno));

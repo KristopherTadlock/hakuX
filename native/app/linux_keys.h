@@ -1,0 +1,16 @@
+/*
+ * hakuX native core, Linux's program — keyboards, for the in-game menu
+ * (linux_keys.c): Escape, or a handheld's Back or Menu key, opens it, as
+ * Android's Back; Thimsy sends Escape for its "hakuX Menu". SDL reads
+ * keyboards only with a window, and there is none here.
+ */
+#ifndef NATIVE_APP_LINUX_KEYS_H
+#define NATIVE_APP_LINUX_KEYS_H
+
+#include "native/app/ui/menu.h"
+
+void nc_keys_start(void);
+/* Each press (and repeat) since the last read. */
+void nc_keys_read(void (*key)(UiKey k));
+
+#endif

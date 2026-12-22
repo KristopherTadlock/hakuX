@@ -1,0 +1,105 @@
+/*
+ * hakuX native core, Linux's in-game menu — what it shows and does (menu.c).
+ *
+ * The dialogs NativeCoreActivity and SaveStates show on Android, with their
+ * texts: the menu, Controllers, Save state and Load state, Cheats, a console
+ * with this one's identity, and why a game can't go on. The on-screen
+ * controller's entries are Android's only. The game stands still while one
+ * is open.
+ *
+ * A model: keys in, a box to draw out (draw.c), the game behind UiHost. Pure:
+ * tests/hle/test_linux_ui.c. One thread's.
+ */
+#ifndef NATIVE_APP_UI_MENU_H
+#define NATIVE_APP_UI_MENU_H
+
+#include "native/app/ui/runfile.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define UI_STATES 10            /* a game's savestates (SaveStateStore.SLOTS) */
+#define UI_ITEMS 256            /* NC_CHEATS_MAX */
+
+typedef enum UiKey { UI_UP, UI_DOWN, UI_LEFT, UI_RIGHT, UI_OK, UI_BACK, UI_DELETE, UI_MENU } UiKey;
+
+typedef struct UiHost {
+    void *user;
+    void (*pause)(void *user, bool on);
+    /* savestates: they work now; one is there, saved at *when */
+    bool (*states)(void *user);
+    bool (*state)(void *user, int slot, int64_t *when);
+    /* starts saving; ui_menu_saved says how it went */
+    void (*save)(void *user, int slot);
+    /* why it can't load, or NULL: the game starts again into it */
+    const char *(*load)(void *user, int slot);
+    void (*forget)(void *user, int slot);
+    /* cheats, in the manifest's order */
+    int (*cheats)(void *user);
+    const char *(*cheat)(void *user, int i, bool *on);
+    void (*set_cheat)(void *user, int i, bool on);
+    /* the connected controllers: how many; one's name, unit key and player (-1: none) */
+    int (*pads)(void *user);
+    const char *(*pad)(void *user, int i, const char **key, int *player);
+    /* run->player changed */
+    void (*players)(void *user);
+    /* a new identity for this console, the game from its start again; false: not saved */
+    bool (*renew)(void *user);
+    void (*exit)(void *user);
+} UiHost;
+
+typedef enum UiBoxKind {
+    UI_BOX_NONE, UI_BOX_MENU, UI_BOX_PLAYERS, UI_BOX_PLAYER, UI_BOX_SAVE, UI_BOX_LOAD, UI_BOX_DELETE,
+    UI_BOX_CHEATS, UI_BOX_TWIN, UI_BOX_MESSAGE, UI_BOX_BUSY, UI_BOX_FATAL
+} UiBoxKind;
+
+typedef struct UiItem {
+    char text[160];
+    int id;                     /* what it is, by the box's kind */
+    int slot;                   /* a savestate's row: its picture and when; else 0 */
+    int64_t when;               /* 0: empty */
+    int check;                  /* a check box: 0 or 1; -1: none */
+} UiItem;
+
+typedef struct UiBox {
+    UiBoxKind kind;
+    char title[96];
+    char text[700];
+    int n;                      /* items */
+    int nbutton;                /* the buttons under them, the last one the main one */
+    const char *button[2];
+    int focus;                  /* an item, or n and up: a button; -1: nothing to choose */
+} UiBox;
+
+typedef struct UiMenu {
+    const UiHost *host;
+    UiRun *run;
+    UiBox box;
+    UiItem item[UI_ITEMS];
+    int arg;                    /* the player or slot the box is about */
+    char twin[64];              /* a console to tell of once no box is open */
+    bool twin_told;
+    char loading[64];           /* a savestate's load: a line over the starting game */
+    char toast[96];             /* a line for a moment; toasts: how many so far */
+    unsigned toasts;
+    unsigned serial;            /* changes with anything above */
+} UiMenu;
+
+void ui_menu_init(UiMenu *m, const UiHost *host, UiRun *run);
+static inline bool ui_menu_open(const UiMenu *m)
+{
+    return m->box.kind != UI_BOX_NONE;
+}
+/* A key; UI_MENU opens the menu, or goes back like UI_BACK. */
+void ui_menu_key(UiMenu *m, UiKey k);
+/* host->save's end: err is why not, or NULL. */
+void ui_menu_saved(UiMenu *m, int slot, const char *err);
+/* The console at addr has this one's identity: said once a run. */
+void ui_menu_twin(UiMenu *m, const char *addr);
+/* The game can't go on (NC_FATAL_*), in place of any other box. */
+void ui_menu_fatal(UiMenu *m, int kind, const char *why);
+/* "Loading slot n…" for the savestate at path, or another line; NULL: over. */
+void ui_menu_loading(UiMenu *m, const char *line);
+void ui_menu_loading_state(char *line, size_t n, const char *path);
+
+#endif

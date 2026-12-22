@@ -20,6 +20,16 @@ struct HleWindow *hle_kms_open(void);
  * in *ns; false when it can't be waited for (the output is off). */
 bool hle_kms_wait_vblank(struct HleWindow *win, uint64_t *ns);
 
+/* The picture on screen now, RGB, the way up it is seen (malloc'd), or NULL.
+ * Any thread, with no presents meanwhile (the emulation paused, nothing new
+ * to show). Slow (the buffers aren't cached): tens of milliseconds. */
+uint8_t *hle_kms_read(struct HleWindow *win, uint32_t *w, uint32_t *h);
+/* rgba (the window's size, premultiplied: over black) on screen, without the
+ * GPU: why there is no game. The presenter has stopped for good. */
+bool hle_kms_show(struct HleWindow *win, const uint8_t *rgba);
+/* The screen still has the image the run before this one left there. */
+bool hle_kms_held(const struct HleWindow *win);
+
 /* Before the program executes itself again (a title's reboot): the image on
  * screen stays there until the new run's first. The presenter has stopped
  * for good: only the exec may follow. */

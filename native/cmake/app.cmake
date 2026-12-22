@@ -2,14 +2,25 @@
 if(NOT ANDROID)
   add_executable(hakux-game
     "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_main.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_keys.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_pads.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_ui.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/pad_map.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/pad_sdl.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/session.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/present.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/canvas.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/draw.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/menu.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/runfile.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/ui/stb.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/vsync_linux.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
   )
   target_link_libraries(hakux-game PRIVATE hakux_native hakux_hle SDL3::SDL3)
+  target_include_directories(hakux-game PRIVATE "${NC_DEPS}/stb")
+  set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/app/ui/stb.c" PROPERTIES COMPILE_OPTIONS -w)
   target_link_options(hakux-game PRIVATE -Wl,--gc-sections)
   target_compile_options(hakux-game PRIVATE -Wall -Wno-unused-parameter)
   install(TARGETS hakux-game RUNTIME DESTINATION lib)

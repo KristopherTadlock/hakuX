@@ -27,6 +27,15 @@ jobs:
       - run: cmake -S tests/hle -B build/hle-tests -G Ninja -DCMAKE_C_COMPILER=clang -DNC_DEPS="$RUNNER_TEMP/deps"
       - run: ninja -k 0 -C build/hle-tests
       - run: ctest --test-dir build/hle-tests --output-on-failure
+      - name: Pictures of the in-game menu
+        run: |
+          sudo apt-get install -y fonts-roboto-unhinted
+          mkdir shots
+          build/hle-tests/ui_shots "$(fc-list | grep -m1 'Roboto-Regular.ttf' | cut -d: -f1)" shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: in-game-menu
+          path: shots
 
   linux:
     if: github.repository != 'rfandango/hakuX'

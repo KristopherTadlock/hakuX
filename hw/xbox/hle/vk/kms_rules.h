@@ -49,6 +49,31 @@ static inline unsigned kms_turn(const char *rotation)
     return (unsigned)(((360 - v % 360) % 360) / 90);
 }
 
+/* Where the picture's pixel x, y (w x h, as it is seen) is in the scanout
+ * buffer, turned `turn` quarters clockwise. */
+static inline void kms_pixel(unsigned turn, uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t *bx,
+                             uint32_t *by)
+{
+    switch (turn & 3) {
+    case 1:
+        *bx = h - 1 - y;
+        *by = x;
+        break;
+    case 2:
+        *bx = w - 1 - x;
+        *by = h - 1 - y;
+        break;
+    case 3:
+        *bx = y;
+        *by = w - 1 - x;
+        break;
+    default:
+        *bx = x;
+        *by = y;
+        break;
+    }
+}
+
 /* A scanout buffer's width in pixels, for a pitch the GPU can draw to
  * (a multiple of 64 bytes at 4 bytes a pixel: Mali's linear images). */
 static inline uint32_t kms_buffer_width(uint32_t w)

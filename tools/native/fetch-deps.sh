@@ -25,6 +25,8 @@ fetch SDL3 https://github.com/libsdl-org/SDL.git release-3.4.18
 # xemu's copy, whose commit it is
 fetch root/subprojects/nv2a_vsh_cpu https://github.com/xemu-project/nv2a_vsh_cpu.git \
     561fe80da57a881f89000256b459440c0178a7ce
+# the Linux program's in-game menu (native/app/ui)
+[ "$what" = android ] || fetch stb https://github.com/nothings/stb.git 21866938dc8288aec83f31bb02e655a0d3847cd7
 [ "$what" = tests ] && exit 0
 
 fetch volk https://github.com/zeux/volk.git 1.4.304

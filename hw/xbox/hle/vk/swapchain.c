@@ -33,22 +33,26 @@
 #include "hw/xbox/hle/vk/back_int.h"
 #include "hw/xbox/hle/vk/compat.h"
 #include "hw/xbox/hle/vk/display.h"
+#include "hw/xbox/hle/vk/layers.h"
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/vk/swapchain.h"
 #include "hw/xbox/hle/vk/wsi.h"
 
+#include <pthread.h>
+
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
+#define PS_SETS (2 + HLE_LAYERS) /* a frame's descriptor sets */
 #define PS_RAMP 1024            /* a frame's share of the ramp buffer (768 used) */
 
-enum { P_BILINEAR, P_AREA, P_SGSR, P_FXAA, P_COUNT };
+enum { P_BILINEAR, P_AREA, P_SGSR, P_LAYER, P_FXAA, P_COUNT };
 
 typedef struct PsFrame {
     VkCommandPool pool;
     VkCommandBuffer cb;
     VkSemaphore acquired;       /* its window image is ready */
     bool waits;                 /* its submit waits for acquired */
-    VkDescriptorSet set[2];     /* the window pass's, FXAA's */
+    VkDescriptorSet set[PS_SETS]; /* the window pass's, FXAA's, the layers' */
     uint64_t value;             /* its last submit's on the timeline */
     bool ramp_stale;            /* its share of the ramp buffer is behind */
 } PsFrame;
@@ -101,6 +105,30 @@ static struct {
     bool shown;
     uint64_t shown_key;
 } g_ps;
+
+/* The pictures over the frame (layers.h): set by any thread under lock, taken
+ * by the presenter as it draws. */
+typedef struct PsLayer {
+    uint8_t *px;                /* waiting for the presenter, iw x ih; NULL: none is */
+    uint32_t iw, ih;
+    int x, y;
+    uint32_t w, h;              /* 0: the layer is off */
+    /* the presenter's */
+    VkImage img;
+    VkDeviceMemory mem, buf_mem;
+    VkBuffer buf;
+    uint8_t *map;
+    VkImageView view;
+    uint32_t vw, vh;            /* the image's size */
+    bool have;                  /* it holds the layer's picture */
+    int dx, dy;                 /* where it is drawn, dw 0: not */
+    uint32_t dw, dh;
+} PsLayer;
+static struct {
+    pthread_mutex_t lock;
+    PsLayer l[HLE_LAYERS];
+    uint32_t seq, shown;        /* the layers set so far; those on screen */
+} g_ly = { .lock = PTHREAD_MUTEX_INITIALIZER };
 
 /* ---- shaders ---- */
 
@@ -303,6 +331,11 @@ static const char k_fs_sgsr[] =
     "  o = ramp(color.xyz);\n"
     "}\n";
 
+static const char k_fs_layer[] =
+    "void main() {\n"
+    "  o = texture(u_tex, v_uv);\n"
+    "}\n";
+
 static VkShaderModule module(HleShaderStage stage, const char *head, const char *body)
 {
     g_autofree char *src = g_strdup_printf("%s%s", head, body);
@@ -317,7 +350,8 @@ static VkShaderModule module(HleShaderStage stage, const char *head, const char 
     return m;
 }
 
-static VkPipeline pipeline(VkShaderModule fs, VkFormat fmt)
+/* over: a premultiplied picture over what is there, not in its place */
+static VkPipeline pipeline(VkShaderModule fs, VkFormat fmt, bool over)
 {
     if (!g_ps.vs || !fs) {
         return VK_NULL_HANDLE;
@@ -341,7 +375,11 @@ static VkPipeline pipeline(VkShaderModule fs, VkFormat fmt)
     VkPipelineMultisampleStateCreateInfo ms = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
         .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
-    VkPipelineColorBlendAttachmentState ba = { .colorWriteMask = 0xF };
+    VkPipelineColorBlendAttachmentState ba = {
+        .blendEnable = over, .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+        .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, .colorBlendOp = VK_BLEND_OP_ADD,
+        .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE, .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        .alphaBlendOp = VK_BLEND_OP_ADD, .colorWriteMask = 0xF };
     VkPipelineColorBlendStateCreateInfo cb = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         .attachmentCount = 1, .pAttachments = &ba };
@@ -393,10 +431,10 @@ static bool init(void)
     VkPipelineLayoutCreateInfo lci = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
         .pSetLayouts = &g_ps.dsl, .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
-    VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PS_FRAMES * 2 },
-                                   { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, PS_FRAMES * 2 } };
+    VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, PS_FRAMES * PS_SETS },
+                                   { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, PS_FRAMES * PS_SETS } };
     VkDescriptorPoolCreateInfo pci = {
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = PS_FRAMES * 2,
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = PS_FRAMES * PS_SETS,
         .poolSizeCount = 2, .pPoolSizes = ps };
     VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = PS_FRAMES * PS_RAMP,
                                .usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT };
@@ -425,9 +463,12 @@ static bool init(void)
                                         .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
                                         .queueFamilyIndex = g_hvk.qfam };
         VkSemaphoreCreateInfo si = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-        VkDescriptorSetLayout l[2] = { g_ps.dsl, g_ps.dsl };
+        VkDescriptorSetLayout l[PS_SETS];
+        for (unsigned k = 0; k < PS_SETS; k++) {
+            l[k] = g_ps.dsl;
+        }
         VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-                                            .descriptorPool = g_ps.dp, .descriptorSetCount = 2,
+                                            .descriptorPool = g_ps.dp, .descriptorSetCount = PS_SETS,
                                             .pSetLayouts = l };
         if (T.vkCreateCommandPool(g_hvk.dev, &cpi, NULL, &f->pool) != VK_SUCCESS ||
             T.vkCreateSemaphore(g_hvk.dev, &si, NULL, &f->acquired) != VK_SUCCESS ||
@@ -443,11 +484,12 @@ static bool init(void)
         f->ramp_stale = true;
     }
     g_ps.vs = module(HLE_SHADER_VERTEX, k_vs, "");
-    static const char *const body[P_COUNT] = { k_fs_bilinear, k_fs_area, k_fs_sgsr, k_fs_fxaa };
+    static const char *const body[P_COUNT] = { k_fs_bilinear, k_fs_area, k_fs_sgsr, k_fs_layer,
+                                              k_fs_fxaa };
     for (unsigned i = 0; i < P_COUNT; i++) {
         g_ps.fs[i] = module(HLE_SHADER_FRAGMENT, k_fs_head, body[i]);
     }
-    g_ps.pipe[P_FXAA] = pipeline(g_ps.fs[P_FXAA], VK_FORMAT_R8G8B8A8_UNORM);
+    g_ps.pipe[P_FXAA] = pipeline(g_ps.fs[P_FXAA], VK_FORMAT_R8G8B8A8_UNORM, false);
     hle_log("hakuX-hle-back", "present: ready (shaders: bilinear %d, averaging %d, SGSR %d, FXAA %d)",
             g_ps.fs[P_BILINEAR] != VK_NULL_HANDLE, g_ps.fs[P_AREA] != VK_NULL_HANDLE,
             g_ps.fs[P_SGSR] != VK_NULL_HANDLE, g_ps.pipe[P_FXAA] != VK_NULL_HANDLE);
@@ -540,7 +582,7 @@ static bool make_images(uint32_t w, uint32_t h)
             if (g_ps.pipe[i]) {
                 T.vkDestroyPipeline(g_hvk.dev, g_ps.pipe[i], NULL);
             }
-            g_ps.pipe[i] = pipeline(g_ps.fs[i], im.fmt);
+            g_ps.pipe[i] = pipeline(g_ps.fs[i], im.fmt, i == P_LAYER);
         }
         g_ps.pipe_fmt = im.fmt;
     }
@@ -571,7 +613,8 @@ static void lose_window(void)
 
 bool hle_present_unchanged(struct HleWindow *win, uint64_t key)
 {
-    if (!g_ps.shown || !win || win != g_ps.win || g_ps.stale || !g_ps.nimg || key != g_ps.shown_key) {
+    if (!g_ps.shown || !win || win != g_ps.win || g_ps.stale || !g_ps.nimg || key != g_ps.shown_key ||
+        hle_present_layers_set() != hle_present_layers_shown()) {
         return false;
     }
     uint32_t ww, wh;
@@ -800,6 +843,177 @@ static void log_path(unsigned p, bool fxaa, uint32_t vw, uint32_t vh)
             p == P_AREA ? "averaged down" : p == P_SGSR ? "scaled up by SGSR" : "bilinear");
 }
 
+/* ---- the layers (layers.h) ---- */
+
+void hle_present_layer(unsigned n, const uint8_t *rgba, uint32_t iw, uint32_t ih, int x, int y, uint32_t w,
+                       uint32_t h)
+{
+    if (n >= HLE_LAYERS) {
+        return;
+    }
+    uint8_t *px = NULL;
+    if (rgba && iw && ih && w && h) {
+        px = g_malloc((size_t)iw * ih * 4);
+        memcpy(px, rgba, (size_t)iw * ih * 4);
+    }
+    pthread_mutex_lock(&g_ly.lock);
+    PsLayer *l = &g_ly.l[n];
+    uint8_t *old = l->px;
+    if (px || l->w) {                   /* else off, as it was */
+        l->px = px;
+        l->iw = iw;
+        l->ih = ih;
+        l->x = x;
+        l->y = y;
+        l->w = px ? w : 0;
+        l->h = px ? h : 0;
+        __atomic_add_fetch(&g_ly.seq, 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&g_ly.lock);
+    g_free(old);
+}
+
+uint32_t hle_present_layers_set(void)
+{
+    return __atomic_load_n(&g_ly.seq, __ATOMIC_ACQUIRE);
+}
+
+uint32_t hle_present_layers_shown(void)
+{
+    return __atomic_load_n(&g_ly.shown, __ATOMIC_ACQUIRE);
+}
+
+static void layer_free(PsLayer *l)
+{
+    T.vkDestroyImageView(g_hvk.dev, l->view, NULL);
+    T.vkDestroyImage(g_hvk.dev, l->img, NULL);
+    T.vkFreeMemory(g_hvk.dev, l->mem, NULL);
+    T.vkDestroyBuffer(g_hvk.dev, l->buf, NULL);
+    T.vkFreeMemory(g_hvk.dev, l->buf_mem, NULL);
+    l->view = VK_NULL_HANDLE;
+    l->img = VK_NULL_HANDLE;
+    l->mem = l->buf_mem = VK_NULL_HANDLE;
+    l->buf = VK_NULL_HANDLE;
+    l->map = NULL;
+    l->vw = l->vh = 0;
+    l->have = false;
+}
+
+static VkDeviceMemory layer_mem(const VkMemoryRequirements *mr, VkMemoryPropertyFlags want)
+{
+    const int mt = hle_vk_memtype(mr->memoryTypeBits, want, 0);
+    VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                 .allocationSize = mr->size, .memoryTypeIndex = (uint32_t)mt };
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &m) != VK_SUCCESS) {
+        m = VK_NULL_HANDLE;
+    }
+    return m;
+}
+
+/* The layer's image and the buffer its picture goes through, at its size. */
+static bool layer_make(PsLayer *l)
+{
+    if (l->img && l->vw == l->iw && l->vh == l->ih) {
+        return true;
+    }
+    layer_free(l);
+    VkImageCreateInfo ici = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM, .extent = { l->iw, l->ih, 1 }, .mipLevels = 1, .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+    VkBufferCreateInfo bci = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                               .size = (VkDeviceSize)l->iw * l->ih * 4, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT };
+    VkMemoryRequirements mr;
+    bool ok = T.vkCreateImage(g_hvk.dev, &ici, NULL, &l->img) == VK_SUCCESS;
+    if (ok) {
+        T.vkGetImageMemoryRequirements(g_hvk.dev, l->img, &mr);
+        l->mem = layer_mem(&mr, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        ok = l->mem && T.vkBindImageMemory(g_hvk.dev, l->img, l->mem, 0) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkImageViewCreateInfo vci = {
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = l->img,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+            .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+        ok = T.vkCreateImageView(g_hvk.dev, &vci, NULL, &l->view) == VK_SUCCESS &&
+             T.vkCreateBuffer(g_hvk.dev, &bci, NULL, &l->buf) == VK_SUCCESS;
+    }
+    if (ok) {
+        T.vkGetBufferMemoryRequirements(g_hvk.dev, l->buf, &mr);
+        l->buf_mem = layer_mem(&mr, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        ok = l->buf_mem && T.vkBindBufferMemory(g_hvk.dev, l->buf, l->buf_mem, 0) == VK_SUCCESS &&
+             T.vkMapMemory(g_hvk.dev, l->buf_mem, 0, VK_WHOLE_SIZE, 0, (void **)&l->map) == VK_SUCCESS;
+    }
+    if (!ok) {
+        hle_log("hakuX-hle-back", "present: no %ux%u layer", l->iw, l->ih);
+        layer_free(l);
+        return false;
+    }
+    l->vw = l->iw;
+    l->vh = l->ih;
+    return true;
+}
+
+/* The pictures set since the last present into their images; before the
+ * window's pass. How many layers were set by then. */
+static uint32_t layers_upload(VkCommandBuffer cb)
+{
+    bool idle_now = false;
+    pthread_mutex_lock(&g_ly.lock);
+    const uint32_t seq = g_ly.seq;
+    for (unsigned i = 0; i < HLE_LAYERS; i++) {
+        PsLayer *l = &g_ly.l[i];
+        l->dx = l->x;
+        l->dy = l->y;
+        l->dw = l->w;
+        l->dh = l->h;
+        if (!l->px) {
+            continue;
+        }
+        if (!idle_now) {                /* a present before may still read them */
+            wait_value(g_ps.submitted);
+            idle_now = true;
+        }
+        if (layer_make(l)) {
+            memcpy(l->map, l->px, (size_t)l->iw * l->ih * 4);
+            barrier(cb, l->img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_QUEUE_FAMILY_IGNORED);
+            VkBufferImageCopy copy = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+                                       .imageExtent = { l->iw, l->ih, 1 } };
+            T.vkCmdCopyBufferToImage(cb, l->buf, l->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+            barrier(cb, l->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                    VK_QUEUE_FAMILY_IGNORED);
+            l->have = true;
+        }
+        g_free(l->px);
+        l->px = NULL;
+    }
+    pthread_mutex_unlock(&g_ly.lock);
+    return seq;
+}
+
+/* The layers on, over the frame, in the window's pass. */
+static void layers_draw(VkCommandBuffer cb, PsFrame *f)
+{
+    const float ww = (float)g_ps.wsize.width, wh = (float)g_ps.wsize.height;
+    for (unsigned i = 0; i < HLE_LAYERS; i++) {
+        const PsLayer *l = &g_ly.l[i];
+        if (!l->dw || !l->have || !g_ps.pipe[P_LAYER]) {
+            continue;
+        }
+        const float pc[12] = { (float)l->dx / ww * 2 - 1, (float)l->dy / wh * 2 - 1,
+                               (float)(l->dx + (int)l->dw) / ww * 2 - 1, (float)(l->dy + (int)l->dh) / wh * 2 - 1,
+                               0, 0, 0, 0, g_ps.rot[0], g_ps.rot[1], g_ps.rot[2], g_ps.rot[3] };
+        quad(cb, f, 2 + i, g_ps.pipe[P_LAYER], l->view, pc, g_ps.ext.width, g_ps.ext.height);
+    }
+}
+
 void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, uint64_t key)
 {
     g_ps.shown = false;
@@ -856,6 +1070,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
             fxaa_done = true;
         }
     }
+    const uint32_t layers = hle_present_layers_set() ? layers_upload(cb) : 0;
     VkImage dst = g_ps.img[g_ps.idx];
     barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -881,6 +1096,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
         }
         quad(cb, f, 0, g_ps.pipe[p], src, pc, iw, ih);
         log_path(p, fxaa_done, (uint32_t)(vw + 0.5f), (uint32_t)(vh + 0.5f));
+    }
+    if (layers) {
+        layers_draw(cb, f);
     }
     T.vkCmdEndRendering(cb);
     barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, g_ps.layout,
@@ -942,6 +1160,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
     if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
         g_ps.shown = true;
         g_ps.shown_key = key;
+        __atomic_store_n(&g_ly.shown, layers, __ATOMIC_RELEASE);
     }
     if (pr == VK_ERROR_OUT_OF_DATE_KHR || (pr == VK_SUBOPTIMAL_KHR && g_ps.follows)) {
         g_ps.stale = true;
