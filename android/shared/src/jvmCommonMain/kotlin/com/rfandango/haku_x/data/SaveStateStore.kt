@@ -1,7 +1,7 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.util.Log
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.Log
 import java.io.File
 import java.security.MessageDigest
 
@@ -15,13 +15,16 @@ import java.security.MessageDigest
  * were kept by its hash, and those move here the first time this store is
  * made for the game.
  */
-class SaveStateStore(context: Context, gameKey: String, discUri: String? = null) {
-  private val root = File(context.filesDir, "native/states")
+class SaveStateStore(platform: AppPlatform, gameKey: String, discUri: String? = null) {
+  private val root = File(platform.filesDir, "native/states")
   private val dir = File(root, folder(gameKey))
 
   init {
     if (discUri != null) adoptLegacy(File(root, hash(discUri)))
   }
+
+  /** Where the slots' files are; made on first use (prepare, or the game program on Linux). */
+  val folder: File get() = dir
 
   fun state(slot: Int) = File(dir, "slot$slot.hxs")
   fun thumb(slot: Int) = File(dir, "slot$slot.jpg")

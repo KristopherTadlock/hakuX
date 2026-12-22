@@ -1,8 +1,6 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.net.Uri
-import android.provider.OpenableColumns
+import com.rfandango.haku_x.platform.AppPlatform
 import java.io.File
 
 /**
@@ -14,26 +12,26 @@ import java.io.File
  * Its files are where its xemu.toml says ([sys.files]), else where its setup copied them (x1box/: the
  * paths in mcpxPath, flashPath, hddPath), else the hard disk the setup was given as a document (hddUri).
  */
-class PreviousVersion(private val context: Context) {
+class PreviousVersion(private val platform: AppPlatform) {
   /** A disk image: one of the app's files, or a document. */
-  class Image(val file: File?, val uri: Uri?, val size: Long)
+  class Image(val file: File?, val uri: String?, val size: Long)
 
   class Found(val hdd: Image, val mcpx: File?, val flash: File?, val eeprom: File?)
 
-  private val x1box = listOfNotNull(context.getExternalFilesDir(null), context.filesDir).map { File(it, "x1box") }
+  private val x1box = listOfNotNull(platform.externalDir, platform.filesDir).map { File(it, "x1box") }
 
   /** What the previous release left, or null: nothing of it here (a new install), or its disk gone. */
   fun find(): Found? {
     val toml = x1box.map { File(it, "xemu.toml") }.firstOrNull { it.isFile }
       ?.let { runCatching { sysFiles(it.readText()) }.getOrNull() } ?: emptyMap()
-    val sp = context.getSharedPreferences(AppPrefs.NAME, Context.MODE_PRIVATE)
+    val sp = platform.prefs(AppPrefs.NAME)
     fun local(tomlKey: String, prefKey: String?, name: String): File? =
       listOfNotNull(toml[tomlKey], prefKey?.let { sp.getString(it, null) }).map(::File).firstOrNull { it.isFile }
         ?: x1box.map { File(it, name) }.firstOrNull { it.isFile }
 
     val hdd = local("hdd_path", "hddPath", "hdd.img")?.let { Image(it, null, it.length()) }
-      ?: sp.getString("hddUri", null)?.let(Uri::parse)?.takeIf { Storage.hasReadPermission(context, it) }
-        ?.let { Image(null, it, size(it)) }
+      ?: sp.getString("hddUri", null)?.takeIf { platform.storage.hasReadPermission(it) }
+        ?.let { Image(null, it, platform.storage.size(it)) }
       ?: return null
     return Found(hdd, local("bootrom_path", "mcpxPath", "mcpx.bin"), local("flashrom_path", "flashPath", "flash.bin"),
                  local("eeprom_path", null, "eeprom.bin"))
@@ -41,12 +39,6 @@ class PreviousVersion(private val context: Context) {
 
   /** The previous release's disk image once brought over, for the hard disk screen to offer deleting. */
   fun leftoverImage(): File? = find()?.hdd?.file?.takeIf { f -> x1box.any { f.parentFile == it } }
-
-  private fun size(uri: Uri): Long = runCatching {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-      if (c.moveToFirst()) c.getLong(0) else 0L
-    }
-  }.getOrNull() ?: 0L
 
   companion object {
     /** The paths an xemu.toml's [sys.files] section gives (bootrom_path, flashrom_path, eeprom_path, hdd_path). */

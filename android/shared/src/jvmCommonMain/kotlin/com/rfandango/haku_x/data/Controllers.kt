@@ -1,9 +1,7 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.view.InputDevice
-import android.view.KeyEvent
-import android.view.MotionEvent
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.PadDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -12,7 +10,9 @@ import java.io.File
  * The physical controllers: which controller plays as which of the Xbox's
  * four players, and each controller's mapping onto the Xbox controller (the
  * Duke). The core's activity routes every controller's events through its
- * mapping to its player (NativeCoreActivity); the settings edit them.
+ * mapping to its player (NativeCoreActivity; on Linux the game program, told by
+ * run/UiFile); the settings edit them. Which numbers a mapping's keys and axes
+ * are is the platform's (PadDevice): Android's key codes and axes, or SDL's.
  *
  * Stored in one JSON file both processes read afresh (the game runs in its
  * own process; shared preferences would serve each its cached copy), written
@@ -147,17 +147,14 @@ class PadOut {
 /** One controller's live state (keys down, axes) and its Duke through a profile. */
 class PadState {
   val keys = HashSet<Int>()
-  val axes = FloatArray(MotionEvent.AXIS_GENERIC_16 + 1)
+  val axes = FloatArray(AXES)
 
   /** A key down or up: the state changed (a repeat does not). */
-  fun onKey(e: KeyEvent): Boolean = when (e.action) {
-    KeyEvent.ACTION_DOWN -> keys.add(e.keyCode)
-    KeyEvent.ACTION_UP -> keys.remove(e.keyCode)
-    else -> false
-  }
+  fun onKey(code: Int, down: Boolean): Boolean = if (down) keys.add(code) else keys.remove(code)
 
-  fun onMotion(e: MotionEvent) {
-    for (a in axes.indices) axes[a] = e.getAxisValue(a)
+  /** Every axis as it is now. */
+  inline fun onMotion(axis: (Int) -> Float) {
+    for (a in axes.indices) axes[a] = axis(a)
   }
 
   private fun value(b: Binding): Float = when (b) {
@@ -201,97 +198,16 @@ class PadState {
     }
     return out
   }
+
+  companion object {
+    /** Android's axes (AXIS_GENERIC_16 is the last); SDL's are fewer. */
+    const val AXES = 48
+  }
 }
 
 object Controllers {
   const val PLAYERS = 4
   private const val FILE = "controllers.json"
-
-  /**
-   * A real controller: gamepad or joystick sources with stick axes. Phones
-   * have built-in devices that claim gamepad keys without being one (the
-   * Xiaomi 17's uinput-xiaomi reports KEYBOARD | GAMEPAD).
-   */
-  fun isGameController(d: InputDevice?): Boolean {
-    if (d == null || d.isVirtual) return false
-    val name = d.name?.lowercase() ?: ""
-    if (listOf("accelerometer", "gyroscope", "sensor", "gpio", "uinput").any { it in name }) return false
-    val gamepad = (d.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-    val joystick = (d.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-    if (!gamepad && !joystick) return false
-    return d.getMotionRange(MotionEvent.AXIS_X) != null && d.getMotionRange(MotionEvent.AXIS_Y) != null
-  }
-
-  /** The connected controllers, by device id. */
-  fun connected(): List<InputDevice> =
-    InputDevice.getDeviceIds().toList().mapNotNull { InputDevice.getDevice(it) }.filter { isGameController(it) }
-
-  /**
-   * A controller's model (its mapping by default): vendor, product, name.
-   * Android's descriptor tells units apart only when they report a unique id
-   * (Bluetooth); identical wired controllers get it by the order they were
-   * connected in, so a mapping of one unit can move to the other.
-   */
-  fun modelKey(d: InputDevice) = "m:%04x:%04x:%s".format(d.vendorId, d.productId, d.name ?: "")
-  fun unitKey(d: InputDevice) = "u:${d.descriptor}"
-
-  /**
-   * A controller's mapping when none is saved: Android's standard gamepad
-   * keys, and the axes the device has. The right stick is Z / RZ on most
-   * Android controllers (the RP5's own), RX / RY on others; the triggers
-   * LTRIGGER / RTRIGGER, else BRAKE / GAS; the d-pad a hat or keys. As the
-   * SDL gamepad the core read before: the shoulders are white and black.
-   * Back is the select button, and the back key only on a controller without
-   * one (whose select sends it): a controller with both (the RP5's own Back,
-   * beside its select) keeps its back key for the menu (NativeCoreActivity).
-   */
-  fun defaults(d: InputDevice?): PadProfile {
-    fun has(axis: Int) = d?.getMotionRange(axis) != null
-    fun signed(axis: Int) = (d?.getMotionRange(axis)?.min ?: 0f) < 0f
-    val (rsx, rsy) = when {
-      has(MotionEvent.AXIS_Z) && has(MotionEvent.AXIS_RZ) && signed(MotionEvent.AXIS_Z) ->
-        MotionEvent.AXIS_Z to MotionEvent.AXIS_RZ
-      else -> MotionEvent.AXIS_RX to MotionEvent.AXIS_RY
-    }
-    fun trigger(main: Int, alt: Int, key: Int): List<Binding> = buildList {
-      when {
-        has(main) -> add(Binding.Axis(main, 1))
-        has(alt) -> add(Binding.Axis(alt, 1))
-      }
-      add(Binding.Key(key))
-    }
-    fun key(vararg codes: Int) = codes.map { Binding.Key(it) }
-    val hat = has(MotionEvent.AXIS_HAT_X)
-    val select = d?.hasKeys(KeyEvent.KEYCODE_BUTTON_SELECT)?.firstOrNull() == true
-    fun dpad(axis: Int, dir: Int, code: Int) =
-      if (hat) listOf(Binding.Axis(axis, dir), Binding.Key(code)) else key(code)
-    return PadProfile(
-      mapOf(
-        XInput.A to key(KeyEvent.KEYCODE_BUTTON_A),
-        XInput.B to key(KeyEvent.KEYCODE_BUTTON_B),
-        XInput.X to key(KeyEvent.KEYCODE_BUTTON_X),
-        XInput.Y to key(KeyEvent.KEYCODE_BUTTON_Y),
-        XInput.BLACK to key(KeyEvent.KEYCODE_BUTTON_R1),
-        XInput.WHITE to key(KeyEvent.KEYCODE_BUTTON_L1),
-        XInput.START to key(KeyEvent.KEYCODE_BUTTON_START),
-        XInput.BACK to if (select) key(KeyEvent.KEYCODE_BUTTON_SELECT)
-                       else key(KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BACK),
-        XInput.LTHUMB to key(KeyEvent.KEYCODE_BUTTON_THUMBL),
-        XInput.RTHUMB to key(KeyEvent.KEYCODE_BUTTON_THUMBR),
-        XInput.DPAD_UP to dpad(MotionEvent.AXIS_HAT_Y, -1, KeyEvent.KEYCODE_DPAD_UP),
-        XInput.DPAD_DOWN to dpad(MotionEvent.AXIS_HAT_Y, 1, KeyEvent.KEYCODE_DPAD_DOWN),
-        XInput.DPAD_LEFT to dpad(MotionEvent.AXIS_HAT_X, -1, KeyEvent.KEYCODE_DPAD_LEFT),
-        XInput.DPAD_RIGHT to dpad(MotionEvent.AXIS_HAT_X, 1, KeyEvent.KEYCODE_DPAD_RIGHT),
-        XInput.LT to trigger(MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE, KeyEvent.KEYCODE_BUTTON_L2),
-        XInput.RT to trigger(MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_GAS, KeyEvent.KEYCODE_BUTTON_R2),
-        /* Android's Y axes point down, the Duke's up */
-        XInput.LS_X to listOf(Binding.Axis(MotionEvent.AXIS_X, 1)),
-        XInput.LS_Y to listOf(Binding.Axis(MotionEvent.AXIS_Y, -1)),
-        XInput.RS_X to listOf(Binding.Axis(rsx, 1)),
-        XInput.RS_Y to listOf(Binding.Axis(rsy, -1)),
-      ),
-    )
-  }
 
   /** The whole configuration, as stored. */
   data class Config(
@@ -300,11 +216,11 @@ object Controllers {
     val names: Map<String, String> = emptyMap(),
   ) {
     /** A controller's mapping: its own, else its model's, else the defaults. */
-    fun profileFor(d: InputDevice): PadProfile =
-      profiles[unitKey(d)] ?: profiles[modelKey(d)] ?: defaults(d)
+    fun profileFor(d: PadDevice): PadProfile =
+      profiles[d.unitKey] ?: profiles[d.modelKey] ?: d.defaults()
 
     /** Whether the controller has a mapping of its own, apart from its model's. */
-    fun hasUnitProfile(d: InputDevice) = profiles.containsKey(unitKey(d))
+    fun hasUnitProfile(d: PadDevice) = profiles.containsKey(d.unitKey)
 
     /**
      * The players with a controller plugged in (bit n: player n + 1): player
@@ -312,7 +228,7 @@ object Controllers {
      * connected controller plays as them (assign), as on the console, where
      * a port with no one at it has nothing plugged in.
      */
-    fun padMask(devices: List<InputDevice>): Int {
+    fun padMask(devices: List<PadDevice>): Int {
       var m = 1
       for (p in assign(devices).values) m = m or (1 shl p)
       return m
@@ -320,24 +236,29 @@ object Controllers {
 
     /**
      * Which controller plays as which player: chosen controllers first, then
-     * the AUTO players take the remaining ones in device order. device id ->
-     * player.
+     * the AUTO players take the remaining ones: the device's own controls the
+     * first of them, a controller the system numbered that player, the rest in
+     * device order (Linux's game program does the same: native/app/pad_slots.h;
+     * Android has neither of the two). device id -> player.
      */
-    fun assign(devices: List<InputDevice>): Map<Int, Int> {
+    fun assign(devices: List<PadDevice>): Map<Int, Int> {
       val out = mutableMapOf<Int, Int>()
       val free = devices.toMutableList()
       for ((p, s) in slots.withIndex()) {
         if (s.mode != PlayerSlot.DEVICE) continue
-        val d = free.firstOrNull { unitKey(it) == s.key } ?: continue
+        val d = free.firstOrNull { it.unitKey == s.key } ?: continue
         out[d.id] = p
         free.remove(d)
       }
-      for ((p, s) in slots.withIndex()) {
-        if (s.mode != PlayerSlot.AUTO || p in out.values) continue
-        val d = free.firstOrNull() ?: break
-        out[d.id] = p
+      val open = slots.indices.filter { slots[it].mode == PlayerSlot.AUTO }.toMutableList()
+      fun give(d: PadDevice, player: Int?) {
+        if (player == null || !open.remove(player)) return
+        out[d.id] = player
         free.remove(d)
       }
+      for (d in free.filter { it.builtin }) give(d, open.firstOrNull())
+      for (d in free.toList()) give(d, d.player)
+      for (d in free.toList()) give(d, open.firstOrNull())
       return out
     }
 
@@ -350,8 +271,8 @@ object Controllers {
     }
   }
 
-  fun load(context: Context): Config {
-    val f = File(context.filesDir, FILE)
+  fun load(platform: AppPlatform): Config {
+    val f = File(platform.filesDir, FILE)
     if (!f.exists()) return Config()
     return try {
       val o = JSONObject(f.readText())
@@ -370,16 +291,10 @@ object Controllers {
     }
   }
 
-  fun save(context: Context, c: Config) {
-    val f = File(context.filesDir, FILE)
-    val tmp = File(context.filesDir, "$FILE.tmp")
+  fun save(platform: AppPlatform, c: Config) {
+    val f = File(platform.filesDir, FILE)
+    val tmp = File(platform.filesDir, "$FILE.tmp")
     tmp.writeText(c.toJson().toString())
     tmp.renameTo(f)
-  }
-
-  /** A binding as the settings show it. */
-  fun label(b: Binding): String = when (b) {
-    is Binding.Key -> KeyEvent.keyCodeToString(b.code).removePrefix("KEYCODE_").replace("BUTTON_", "")
-    is Binding.Axis -> MotionEvent.axisToString(b.axis).removePrefix("AXIS_") + if (b.dir < 0) " −" else " +"
   }
 }

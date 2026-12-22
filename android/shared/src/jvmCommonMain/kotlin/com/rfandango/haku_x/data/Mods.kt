@@ -1,11 +1,11 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.content.res.AssetManager
-import android.util.Log
-import org.json.JSONObject
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.BundledAssets
+import com.rfandango.haku_x.platform.Log
 import java.io.File
 import java.util.Locale
+import org.json.JSONObject
 
 /**
  * A mod (mods/README.md): its folder name, what it says about itself, its XBE
@@ -39,30 +39,30 @@ object ModCatalog {
   /** Game key (upper case) -> its folder's name as the repository has it. */
   @Volatile private var folders: Map<String, String>? = null
 
-  private fun folders(context: Context): Map<String, String> = folders ?: run {
-    val map = context.assets.list(ROOT).orEmpty().associateBy { it.uppercase(Locale.ROOT) }
+  private fun folders(platform: AppPlatform): Map<String, String> = folders ?: run {
+    val map = platform.assets.list(ROOT).associateBy { it.uppercase(Locale.ROOT) }
     folders = map
     map
   }
 
-  private fun folder(context: Context, gameKey: String) = folders(context)[gameKey.uppercase(Locale.ROOT)]
+  private fun folder(platform: AppPlatform, gameKey: String) = folders(platform)[gameKey.uppercase(Locale.ROOT)]
 
   /** Whether the disc with this game key has mods or cheats. */
-  fun has(context: Context, gameKey: String) = folder(context, gameKey) != null
+  fun has(platform: AppPlatform, gameKey: String) = folder(platform, gameKey) != null
 
   /** The disc's mods (by folder name) and cheats (in file order). */
-  fun load(context: Context, gameKey: String): GameMods {
-    val dir = folder(context, gameKey) ?: return GameMods(emptyList(), emptyList())
-    val am = context.assets
+  fun load(platform: AppPlatform, gameKey: String): GameMods {
+    val dir = folder(platform, gameKey) ?: return GameMods(emptyList(), emptyList())
+    val am = platform.assets
     val base = "$ROOT/$dir"
-    val mods = am.list(base).orEmpty().sorted().mapNotNull { id ->
+    val mods = am.list(base).sorted().mapNotNull { id ->
       text(am, "$base/$id/mod.txt")?.let { parseMod(id, it) }
     }
     val cheats = text(am, "$base/cheats.txt")?.let { parseCheats(it) }.orEmpty()
     return GameMods(mods, cheats)
   }
 
-  private fun text(am: AssetManager, path: String): String? =
+  private fun text(am: BundledAssets, path: String): String? =
     runCatching { am.open(path).use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull()
 
   private fun content(line: String) = line.trim().takeUnless { it.isEmpty() || it.startsWith("#") }
@@ -137,21 +137,21 @@ object ModCatalog {
    * for the core to read, extracted again after the app changed: their disc
    * paths and host files.
    */
-  fun extract(context: Context, gameKey: String, mod: String): List<Pair<String, File>> {
-    val dir = folder(context, gameKey) ?: return emptyList()
-    val am = context.assets
+  fun extract(platform: AppPlatform, gameKey: String, mod: String): List<Pair<String, File>> {
+    val dir = folder(platform, gameKey) ?: return emptyList()
+    val am = platform.assets
     val src = "$ROOT/$dir/$mod/files"
-    val dst = File(context.filesDir, "mods/${gameKey.uppercase(Locale.ROOT)}/$mod")
+    val dst = File(platform.filesDir, "mods/${gameKey.uppercase(Locale.ROOT)}/$mod")
     val files = File(dst, "files")
     val stamp = File(dst, ".stamp")
-    val app = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
+    val app = platform.build.stamp
     if (stamp.isFile && stamp.readText() == app) {
       return files.walkTopDown().filter { it.isFile }.map { it.relativeTo(files).path to it }.toList()
     }
     dst.deleteRecursively()
     val out = mutableListOf<Pair<String, File>>()
     fun copy(asset: String, rel: String) {
-      val children = am.list(asset).orEmpty()
+      val children = am.list(asset)
       if (children.isEmpty()) {
         val target = File(files, rel)
         target.parentFile?.mkdirs()
@@ -162,7 +162,7 @@ object ModCatalog {
       }
       for (c in children) copy("$asset/$c", if (rel.isEmpty()) c else "$rel/$c")
     }
-    if (am.list(src).orEmpty().isNotEmpty()) copy(src, "")
+    if (am.list(src).isNotEmpty()) copy(src, "")
     dst.mkdirs()
     stamp.writeText(app)
     return out
@@ -177,9 +177,8 @@ object ModCatalog {
  * served the Mods screen its cached copy, whose next toggle wrote the
  * game's changes away.
  */
-class ModChoices(context: Context, private val game: String) {
-  private val file = File(context.filesDir, FILE)
-  private val app = context.applicationContext
+class ModChoices(private val platform: AppPlatform, private val game: String) {
+  private val file = File(platform.filesDir, FILE)
 
   fun mod(id: String) = read().optBoolean("$game/mod/$id", false)
   fun setMod(id: String, on: Boolean) = write("$game/mod/$id", on)
@@ -189,7 +188,7 @@ class ModChoices(context: Context, private val game: String) {
   private fun read(): JSONObject = synchronized(LOCK) {
     if (!file.exists()) {
       // the choices the shared preferences (per_game_mods) held before; the file is left as it was
-      val old = app.getSharedPreferences(NAME, Context.MODE_PRIVATE).all
+      val old = platform.prefs(NAME).all()
       return JSONObject().apply { for ((k, v) in old) if (v is Boolean) put(k, v) }
     }
     try {
@@ -203,7 +202,7 @@ class ModChoices(context: Context, private val game: String) {
     synchronized(LOCK) {
       val o = read()
       if (on) o.put(key, true) else o.remove(key)
-      val tmp = File(file.parentFile, "$FILE.${android.os.Process.myPid()}.tmp")
+      val tmp = File(file.parentFile, "$FILE.$PROCESS.tmp")
       tmp.writeText(o.toString())
       tmp.renameTo(file)
     }
@@ -212,6 +211,8 @@ class ModChoices(context: Context, private val game: String) {
   companion object {
     const val NAME = "per_game_mods"
     private const val FILE = "mod_choices.json"
+    /** The game's process writes the file as well: each its own temporary one. */
+    private val PROCESS = java.lang.Long.toHexString(System.nanoTime())
     private val LOCK = Any()
   }
 }
@@ -225,14 +226,14 @@ object ModRun {
   private const val TAG = "hakuX-mods"
 
   /** The manifest written (null: the game has none), and the run's cheats. */
-  fun write(context: Context, gameKey: String): Pair<File, List<CheatInfo>>? {
-    val game = ModCatalog.load(context, gameKey)
+  fun write(platform: AppPlatform, gameKey: String): Pair<File, List<CheatInfo>>? {
+    val game = ModCatalog.load(platform, gameKey)
     if (game.isEmpty) return null
-    val choices = ModChoices(context, gameKey)
+    val choices = ModChoices(platform, gameKey)
     val lines = mutableListOf<String>()
     val on = game.mods.filter { choices.mod(it.id) }
     for (mod in on) {
-      for ((disc, file) in ModCatalog.extract(context, gameKey, mod.id)) {
+      for ((disc, file) in ModCatalog.extract(platform, gameKey, mod.id)) {
         lines += "file\t${disc.replace('/', '\\')}\t${file.absolutePath}"
       }
     }
@@ -246,7 +247,7 @@ object ModRun {
       lines += "cheat\t${if (choices.cheat(c.name)) 1 else 0}\t${if (c.once) 1 else 0}\t${c.name}"
       for (l in c.code) lines += "code\t$l"
     }
-    val file = File(context.filesDir, "native/mods.txt")
+    val file = File(platform.filesDir, "native/mods.txt")
     file.parentFile?.mkdirs()
     file.writeText(lines.joinToString("\n", postfix = "\n"))
     Log.i(TAG, "$gameKey: ${on.size} of ${game.mods.size} mods on, ${game.cheats.size} cheats")

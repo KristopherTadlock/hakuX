@@ -1,9 +1,6 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.net.Uri
-import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
+import com.rfandango.haku_x.platform.AppPlatform
 import java.util.ArrayDeque
 import java.util.Locale
 
@@ -14,10 +11,10 @@ import java.util.Locale
  */
 data class Game(
   val title: String,
-  val uri: Uri,
+  val uri: String,
   val relativePath: String,
   val sizeBytes: Long,
-  val folder: Uri,
+  val folder: String,
 )
 
 /** The games in a folder (and its subfolders): a listing, no image is opened. */
@@ -29,77 +26,42 @@ object GameScanner {
    * other) is listed once: its document is the same, its URIs (one per
    * folder) are not. Blocking.
    */
-  fun scan(context: Context, folders: List<Uri>): List<Game> {
+  fun scan(platform: AppPlatform, folders: List<String>): List<Game> {
     val seen = HashSet<String>()
-    return folders.flatMap { scan(context, it) }
-      .filter { seen.add(documentId(it.uri)) }
+    return folders.flatMap { scan(platform, it) }
+      .filter { seen.add(platform.storage.documentId(it.uri)) }
       .sortedBy { it.title.lowercase(Locale.ROOT) }
   }
 
-  private fun documentId(uri: Uri): String =
-    try {
-      DocumentsContract.getDocumentId(uri)
-    } catch (_: IllegalArgumentException) {
-      uri.toString()
-    }
-
-  private val CHILD_COLUMNS = arrayOf(
-    Document.COLUMN_DOCUMENT_ID,
-    Document.COLUMN_DISPLAY_NAME,
-    Document.COLUMN_MIME_TYPE,
-    Document.COLUMN_SIZE,
-  )
-
-  /**
-   * Blocking (SAF listing): call off the main thread. One query a folder for
-   * its children's IDs, names, types and sizes (DocumentFile asked the
-   * provider again for each child's name, type, type and size: 38 games
-   * took the Odin 270 ms). The URIs are DocumentFile's.
-   */
-  fun scan(context: Context, folder: Uri): List<Game> {
-    val rootId = try {
-      if (DocumentsContract.isDocumentUri(context, folder)) {
-        DocumentsContract.getDocumentId(folder)
-      } else {
-        DocumentsContract.getTreeDocumentId(folder)
-      }
-    } catch (_: IllegalArgumentException) {
-      return emptyList()
-    }
+  /** Blocking (the folders are listed): call off the main thread. */
+  fun scan(platform: AppPlatform, folder: String): List<Game> {
+    val storage = platform.storage
     val stack = ArrayDeque<Pair<String, String>>()
-    stack.add(rootId to "")
+    stack.add((storage.rootId(folder) ?: return emptyList()) to "")
 
     val games = ArrayList<Game>()
     while (stack.isNotEmpty()) {
       val (id, prefix) = stack.removeLast()
-      try {
-        val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder, id)
-        context.contentResolver.query(children, CHILD_COLUMNS, null, null, null)?.use { c ->
-          while (c.moveToNext()) {
-            val childId = c.getString(0) ?: continue
-            val name = c.getString(1) ?: continue
-            val mime = c.getString(2)
-            if (mime == Document.MIME_TYPE_DIR) {
-              // Converted dumps wait in their own folder, out of the library.
-              if (!name.equals(XisoConverter.ORIGINALS_FOLDER, ignoreCase = true)) {
-                stack.add(childId to "$prefix$name/")
-              }
-              continue
-            }
-            if (mime.isNullOrEmpty() || !isSupported(name)) {
-              continue
-            }
-            games += Game(
-              title = toTitle(name),
-              uri = DocumentsContract.buildDocumentUriUsingTree(folder, childId),
-              relativePath = prefix + name,
-              sizeBytes = if (c.isNull(3)) 0L else c.getLong(3),
-              folder = folder,
-            )
-          }
-        }
+      val entries = try {
+        storage.list(folder, id)
       } catch (_: Exception) {
-        // a folder that can't be listed now (its card out) is left out
+        continue // a folder that can't be listed now (its card out) is left out
+      }
+      for (e in entries) {
+        if (e.isDirectory) {
+          // Converted dumps wait in their own folder, out of the library.
+          if (!e.name.equals(XisoConverter.ORIGINALS_FOLDER, ignoreCase = true)) {
+            stack.add(e.id to "$prefix${e.name}/")
+          }
+        } else if (isSupported(e.name)) {
+          games += Game(
+            title = toTitle(e.name),
+            uri = storage.uriOf(folder, e.id),
+            relativePath = prefix + e.name,
+            sizeBytes = e.size,
+            folder = folder,
+          )
+        }
       }
     }
 

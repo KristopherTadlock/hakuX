@@ -1,9 +1,7 @@
 package com.rfandango.haku_x.data.hdd
 
-import android.content.Context
-import android.net.Uri
+import com.rfandango.haku_x.platform.AppPlatform
 import java.io.File
-import java.io.FileInputStream
 import java.io.RandomAccessFile
 
 /**
@@ -15,20 +13,18 @@ object DiskImport {
   class Outcome(val result: XboxHdd.Result, val resign: SaveResigner.Report?)
 
   /** Opens an image (an app file, or a document) and runs use on it. */
-  fun <T> open(context: Context, file: File?, uri: Uri?, use: (DiskImage) -> T): T = when {
+  fun <T> open(platform: AppPlatform, file: File?, uri: String?, use: (DiskImage) -> T): T = when {
     file != null -> RandomAccessFile(file, "r").use { raf -> use(DiskImage.open(raf.channel)) }
-    else -> context.contentResolver.openFileDescriptor(uri!!, "r")!!.use { pfd ->
-      FileInputStream(pfd.fileDescriptor).channel.use { ch -> use(DiskImage.open(ch)) }
-    }
+    else -> platform.storage.read(uri!!) { ch -> use(DiskImage.open(ch)) }
   }
 
   /**
    * The image over the native core's disk; its saves re-signed with resigner's keys, or left as they are
    * without one. resigning: called as the re-signing starts (it reads the library's discs: a while).
    */
-  fun run(context: Context, image: DiskImage, resigner: SaveResigner?, progress: XboxHdd.Progress,
+  fun run(platform: AppPlatform, image: DiskImage, resigner: SaveResigner?, progress: XboxHdd.Progress,
           resigning: () -> Unit = {}): Outcome {
-    val root = HddStore(context).root
+    val root = HddStore(platform).root
     val result = XboxHdd.import(image, root, progress)
     val report = resigner?.let { rs ->
       resigning()
@@ -36,7 +32,7 @@ object DiskImport {
       val ids = listOf("UDATA", "TDATA").flatMap { area ->
         e.listFiles().orEmpty().filter { it.name.equals(area, ignoreCase = true) }.flatMap { it.list().orEmpty().toList() }
       }.mapNotNull { it.toLongOrNull(16) }.toSet()
-      rs.resignAll(e, LibraryKeys.load(context, ids)::get)
+      rs.resignAll(e, LibraryKeys.load(platform, ids)::get)
     }
     return Outcome(result, report)
   }

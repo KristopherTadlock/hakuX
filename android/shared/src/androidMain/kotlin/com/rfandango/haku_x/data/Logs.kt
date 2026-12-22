@@ -8,7 +8,7 @@ import android.os.Build
 import android.os.Process
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
-import com.rfandango.haku_x.BuildConfig
+import com.rfandango.haku_x.platform.platform
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -57,7 +57,7 @@ object Logs {
     current.mkdirs()
     val start = System.currentTimeMillis()
     File(current, SESSION).writeText(sessionInfo(app, start))
-    capture(File(current, "app.log"), "=== hakuX ${BuildConfig.VERSION_NAME}: the app, pid ${Process.myPid()}\n")
+    capture(File(current, "app.log"), "=== hakuX ${app.platform.build.version}: the app, pid ${Process.myPid()}\n")
     thread(isDaemon = true, name = "log-pack") {
       try {
         val live = liveGamePids(app)
@@ -86,8 +86,8 @@ object Logs {
    * Every session kept and the running one, as hakuX-logs-<now>.zip in the
    * folder tree; its name, or null if it couldn't be written.
    */
-  fun export(context: Context, tree: Uri): String? {
-    val dir = DocumentFile.fromTreeUri(context, tree) ?: return null
+  fun export(context: Context, tree: String): String? {
+    val dir = DocumentFile.fromTreeUri(context, Uri.parse(tree)) ?: return null
     val name = "hakuX-logs-${fileStamp(System.currentTimeMillis())}"
     val doc = dir.createFile("application/zip", name) ?: return null
     val tmp = File(context.cacheDir, "logs-current.zip")
@@ -199,11 +199,18 @@ object Logs {
   }
 
   private fun sessionInfo(context: Context, start: Long): String =
-    "hakuX ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})${if (BuildConfig.DEBUG) ", debug build" else ""}\n" +
+    "hakuX ${versionOf(context)}\n" +
       "session started ${stamp(start)}\n" +
       "device ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), ${soc()}\n" +
       "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), ${Build.FINGERPRINT}\n" +
       "$START$start\n"
+
+  /** "1.3.0 (9), debug build". */
+  private fun versionOf(context: Context): String {
+    val build = context.platform.build
+    val code = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+    return "${build.version} ($code)${if (build.debug) ", debug build" else ""}"
+  }
 
   private fun soc() =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) "${Build.SOC_MANUFACTURER} ${Build.SOC_MODEL}" else "SoC unknown"

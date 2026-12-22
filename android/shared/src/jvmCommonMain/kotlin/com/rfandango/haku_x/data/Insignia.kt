@@ -1,10 +1,8 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.net.Uri
-import android.util.Log
-import com.rfandango.haku_x.BuildConfig
 import com.rfandango.haku_x.data.hdd.XboxHdd
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.Log
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -26,13 +24,13 @@ object Insignia {
   const val LOGIN = "https://insignia.live/login"
 
   /** The Setup Assistant, downloaded. */
-  fun setupFile(context: Context) = File(context.filesDir, "insignia/Insignia-Setup.iso")
+  fun setupFile(platform: AppPlatform) = File(platform.filesDir, "insignia/Insignia-Setup.iso")
 
   /** The Setup Assistant to boot: the downloaded one, else the ISO the user chose; null: neither. */
-  fun setupUri(context: Context): Uri? {
-    val f = setupFile(context)
-    if (f.isFile) return Uri.fromFile(f)
-    return AppPrefs(context).insigniaSetupUri.takeIf { it.isNotEmpty() }?.let(Uri::parse)
+  fun setupUri(platform: AppPlatform): String? {
+    val f = setupFile(platform)
+    if (f.isFile) return platform.storage.uriOf(f)
+    return AppPrefs(platform).insigniaSetupUri.takeIf { it.isNotEmpty() }
   }
 
   /** The release page, for a download in the browser when the app's fails. */
@@ -42,7 +40,7 @@ object Insignia {
    * One request of the download: the redirects GitHub answers with (its file host's signed URL)
    * followed here, a new connection each, closed after its response; each hop logged, with its time.
    */
-  private fun open(url: String): HttpURLConnection {
+  private fun open(url: String, userAgent: String): HttpURLConnection {
     var at = url
     repeat(6) { hop ->
       val t0 = System.nanoTime()
@@ -50,7 +48,7 @@ object Insignia {
         connectTimeout = 15_000
         readTimeout = 30_000
         instanceFollowRedirects = false
-        setRequestProperty("User-Agent", "hakuX/${BuildConfig.VERSION_NAME} (Android)")
+        setRequestProperty("User-Agent", userAgent)
         setRequestProperty("Accept-Encoding", "identity")
         setRequestProperty("Connection", "close")
       }
@@ -65,12 +63,12 @@ object Insignia {
   }
 
   /** The Setup Assistant from its release into setupFile; progress: bytes done of total (0: not known). */
-  fun download(context: Context, progress: (Long, Long) -> Unit) {
-    val dest = setupFile(context)
+  fun download(platform: AppPlatform, progress: (Long, Long) -> Unit) {
+    val dest = setupFile(platform)
     val part = File(dest.parentFile, dest.name + ".part")
     dest.parentFile?.mkdirs()
     val c = try {
-      open(SETUP_URL)
+      open(SETUP_URL, platform.build.userAgent)
     } catch (e: IOException) {
       Log.w(TAG, "setup download: ${e.javaClass.simpleName}: ${e.message}")
       throw e

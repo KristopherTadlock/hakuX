@@ -1,10 +1,10 @@
 package com.rfandango.haku_x.data.hdd
 
-import android.content.Context
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.DiscInfoCache
 import com.rfandango.haku_x.data.GameScanner
 import com.rfandango.haku_x.data.XboxDisc
+import com.rfandango.haku_x.platform.AppPlatform
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -15,7 +15,7 @@ import java.io.InputStream
  * app's storage (files/console) as the user picks them; the earlier core's copies (x1box, in the app's
  * external storage) are taken for those not set. The keys themselves are read when needed, never kept.
  */
-class ConsoleFiles(private val context: Context) {
+class ConsoleFiles(private val platform: AppPlatform) {
   enum class Kind(val file: String, val legacy: String, val sizes: LongRange) {
     MCPX("mcpx.bin", "mcpx.bin", ConsoleKeys.MCPX_SIZE.toLong()..ConsoleKeys.MCPX_SIZE.toLong()),
     BIOS("bios.bin", "flash.bin", 0x40000L..0x400000L),
@@ -27,7 +27,7 @@ class ConsoleFiles(private val context: Context) {
     val ready get() = certKey && hdKey
   }
 
-  private val dir = File(context.filesDir, "console")
+  private val dir = File(platform.filesDir, "console")
 
   private fun file(k: Kind) = File(dir, k.file)
 
@@ -49,7 +49,7 @@ class ConsoleFiles(private val context: Context) {
   fun resigner(): SaveResigner? {
     val cert = ConsoleKeys.certKey(read(Kind.MCPX) ?: return null, read(Kind.BIOS) ?: return null) ?: return null
     val hd = ConsoleKeys.hdKey(read(Kind.EEPROM) ?: return null) ?: return null
-    return SaveResigner(cert, hd, SaveResigner.nativeHdKey(HddStore(context).root))
+    return SaveResigner(cert, hd, SaveResigner.nativeHdKey(HddStore(platform).root))
   }
 
   /** A dump picked by the user, kept in place of the one before. */
@@ -74,7 +74,7 @@ class ConsoleFiles(private val context: Context) {
 
   /** The earlier core's dumps (x1box), for the ones not set. */
   private fun adoptLegacy() {
-    val x1box = File(context.getExternalFilesDir(null) ?: return, "x1box")
+    val x1box = File(platform.externalDir ?: return, "x1box")
     for (k in Kind.entries) {
       val src = File(x1box, k.legacy)
       if (!file(k).exists() && src.isFile && src.length() in k.sizes) {
@@ -90,17 +90,17 @@ class ConsoleFiles(private val context: Context) {
  * keys games hold for other titles. Reads the discs' certificates: blocking.
  */
 object LibraryKeys {
-  fun load(context: Context, wanted: Set<Long>): Map<Long, ByteArray> {
+  fun load(platform: AppPlatform, wanted: Set<Long>): Map<Long, ByteArray> {
     if (wanted.isEmpty()) return emptyMap()
-    val games = GameScanner.scan(context, AppPrefs(context).gamesFolders)
-    val cache = DiscInfoCache(context)
+    val games = GameScanner.scan(platform, AppPrefs(platform).allGamesFolders)
+    val cache = DiscInfoCache(platform)
     val out = HashMap<Long, ByteArray>()
     val alternates = HashMap<Long, ByteArray>()
     // the games whose own ID is wanted first; the rest only for IDs still missing
     val (own, others) = games.partition { g -> cache.cached(g)?.titleId?.let { it in wanted } == true }
     for (g in own + others) {
       if (wanted.all { it in out }) break
-      val keys = XboxDisc.open(context, g.uri) { it.saveKeys } ?: continue
+      val keys = XboxDisc.open(platform, g.uri) { it.saveKeys } ?: continue
       keys.entries.firstOrNull()?.let { (id, key) -> if (id in wanted) out.putIfAbsent(id, key) }
       for ((id, key) in keys.entries.drop(1)) if (id in wanted) alternates.putIfAbsent(id, key)
     }

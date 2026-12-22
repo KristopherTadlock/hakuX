@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
+import com.rfandango.haku_x.platform.broadcastOf
 import java.net.Inet4Address
 
 /**
@@ -21,13 +22,7 @@ object Network {
   fun broadcastAddress(context: Context): String? {
     val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
     val link = localIpv4(cm) ?: return null
-    val ip = link.address.address
-    val bits = link.prefixLength.coerceIn(0, 32)
-    val host = if (bits == 32) 0 else (-1 ushr bits)
-    val addr = ((ip[0].toInt() and 0xFF) shl 24) or ((ip[1].toInt() and 0xFF) shl 16) or
-      ((ip[2].toInt() and 0xFF) shl 8) or (ip[3].toInt() and 0xFF)
-    val b = addr or host
-    return "${(b ushr 24) and 0xFF}.${(b ushr 16) and 0xFF}.${(b ushr 8) and 0xFF}.${b and 0xFF}/$bits"
+    return broadcastOf(link.address.address, link.prefixLength)
   }
 
   /** The first IPv4 address of a Wi-Fi or Ethernet network that isn't a VPN, the active one first. */

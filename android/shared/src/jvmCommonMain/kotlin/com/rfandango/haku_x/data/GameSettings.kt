@@ -1,9 +1,7 @@
 package com.rfandango.haku_x.data
 
-import android.app.Application
-import android.content.Context
-import androidx.core.content.edit
-import com.rfandango.haku_x.BuildConfig
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.edit
 import java.util.Locale
 
 /** The settings a game can override; the rest are the app's for every game. */
@@ -31,8 +29,8 @@ enum class GameSetting(val key: String) {
  * certificate version (gameKey), so an image converted or moved keeps them;
  * its path when the disc has no ID.
  */
-class GameOverrides(context: Context, val game: String) {
-  private val sp = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+class GameOverrides(platform: AppPlatform, val game: String) {
+  private val sp = platform.prefs(NAME)
   /** The bare title ID the overrides were kept under before the version joined the key. */
   private val legacy = if (!game.startsWith(PATH) && '.' in game) game.substringBefore('.') else null
 
@@ -41,7 +39,7 @@ class GameOverrides(context: Context, val game: String) {
     // ID's: the first of its discs to open takes them. In the main process
     // only: one written by the game's (its own process) is overwritten by
     // the settings' cached copy; the game's reads them where they are (get).
-    if (legacy != null && Application.getProcessName() == context.packageName) {
+    if (legacy != null && platform.mainProcess) {
       val old = GameSetting.entries.mapNotNull { s -> sp.getString("$legacy/${s.key}", null)?.let { s to it } }
       if (old.isNotEmpty()) {
         sp.edit {
@@ -81,7 +79,9 @@ class GameOverrides(context: Context, val game: String) {
 }
 
 /** What a run uses: the app's settings with the game's overrides on top. */
-class RunSettings(private val app: AppPrefs, private val game: GameOverrides?) {
+class RunSettings(private val platform: AppPlatform, private val game: GameOverrides?) {
+  private val app = AppPrefs(platform)
+
   private fun bool(s: GameSetting, global: Boolean) = game?.get(s)?.toBooleanStrictOrNull() ?: global
   private fun text(s: GameSetting, global: String) = game?.get(s) ?: global
 
@@ -90,7 +90,7 @@ class RunSettings(private val app: AppPrefs, private val game: GameOverrides?) {
   val asyncShaders get() = bool(GameSetting.ASYNC_SHADERS, app.asyncShaders)
   val prebuildShaders get() = bool(GameSetting.PREBUILD_SHADERS, app.prebuildShaders)
   /** A debug build's setting (off for A/B); always on in the others. */
-  val consoleTiming get() = !BuildConfig.DEBUG || bool(GameSetting.CONSOLE_TIMING, app.consoleTiming)
+  val consoleTiming get() = !platform.build.debug || bool(GameSetting.CONSOLE_TIMING, app.consoleTiming)
   val aspectRatio get() = text(GameSetting.ASPECT, app.aspectRatio)
   val fxaa get() = bool(GameSetting.FXAA, app.fxaa)
   val upscaleFilter get() = text(GameSetting.UPSCALE, app.upscaleFilter)
@@ -103,5 +103,5 @@ class RunSettings(private val app: AppPrefs, private val game: GameOverrides?) {
   val avPack get() = text(GameSetting.AV_PACK, app.avPack)
 
   fun videoFlags(): Int = AppPrefs.videoFlags(screenFormat, video480p, video720p, video1080i, pal60)
-  fun xboxLanguage(): Int = AppPrefs.xboxLanguage(language)
+  fun xboxLanguage(): Int = AppPrefs.xboxLanguage(platform, language)
 }

@@ -1,8 +1,8 @@
 package com.rfandango.haku_x.data.hdd
 
-import android.content.Context
-import android.graphics.Bitmap
+import com.rfandango.haku_x.data.Pixels
 import com.rfandango.haku_x.data.XprImage
+import com.rfandango.haku_x.platform.AppPlatform
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -14,8 +14,8 @@ import java.nio.ByteOrder
  * with SaveMeta.xbx and SaveImage.xbx), the titles' data (E:\TDATA), the
  * cache drives (X, Y, Z) and the savestates.
  */
-class HddStore(context: Context) {
-  val native = File(context.filesDir, "native")
+class HddStore(platform: AppPlatform) {
+  val native = File(platform.filesDir, "native")
   val root = File(native, "hdd")
   private val states = File(native, "states")
 
@@ -118,7 +118,7 @@ class HddStore(context: Context) {
     }
 
     /** An .xbx image (XPR0) decoded, or null. */
-    fun icon(f: File?): Bitmap? {
+    fun icon(f: File?): Pixels? {
       if (f == null || !f.isFile || f.length() > (1 shl 20)) return null
       return runCatching { XprImage.decode(ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)) }.getOrNull()
     }

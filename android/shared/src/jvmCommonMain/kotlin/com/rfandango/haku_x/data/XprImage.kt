@@ -1,7 +1,9 @@
 package com.rfandango.haku_x.data
 
-import android.graphics.Bitmap
 import java.nio.ByteBuffer
+
+/** A picture: 0xAARRGGBB, a row after the other. */
+class Pixels(val argb: IntArray, val width: Int, val height: Int)
 
 /**
  * The XPR0 texture in an XBE's title image section, decoded: DXT1/3/5 and
@@ -12,7 +14,7 @@ import java.nio.ByteBuffer
 internal object XprImage {
   private const val XPR0 = 0x30525058 // "XPR0"
 
-  fun decode(b: ByteBuffer): Bitmap? {
+  fun decode(b: ByteBuffer): Pixels? {
     if (b.capacity() < 0x20 || b.getInt(0) != XPR0) return null
     val at = b.getInt(8) + b.getInt(0x10)
     val format = b.getInt(0x18)
@@ -47,7 +49,7 @@ internal object XprImage {
       0x1E -> plain(b, at, w, h, 4, false, pitch) { it or 0xFF000000.toInt() }
       else -> null
     } ?: return null
-    return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+    return Pixels(pixels, w, h)
   }
 
   /** 4x4 blocks in rows: DXT1 (8 bytes), DXT3/DXT5 (8 bytes of alpha first). */

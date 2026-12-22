@@ -1,11 +1,7 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.net.Uri
-import android.provider.DocumentsContract
-import androidx.documentfile.provider.DocumentFile
-import java.io.FileInputStream
-import java.io.FileOutputStream
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.NewFile
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -29,7 +25,7 @@ object XisoConverter {
 
   sealed interface Result {
     /** The XISO; originalMoved is false when the dump couldn't be moved and stayed in place. */
-    data class Done(val xiso: DocumentFile, val originalMoved: Boolean) : Result
+    data class Done(val xiso: NewFile, val originalMoved: Boolean) : Result
     data class Failed(val message: String) : Result
     data object Cancelled : Result
   }
@@ -51,50 +47,43 @@ object XisoConverter {
    * the bytes copied so far and the total, cancelled is polled between chunks.
    */
   fun convert(
-    context: Context,
-    folder: Uri,
+    platform: AppPlatform,
+    folder: String,
     game: Game,
     progress: (Long, Long) -> Unit,
     cancelled: () -> Boolean,
   ): Result {
-    val resolver = context.contentResolver
-    val parent = parentOf(context, folder, game.relativePath)
+    val storage = platform.storage
+    val parent = storage.parentOf(folder, game.relativePath)
       ?: return Result.Failed("Can't open the game's folder")
     val fileName = game.relativePath.substringAfterLast('/')
     val name = outputName(fileName)
-    if (parent.findFile(name) != null) return Result.Failed("$name already exists")
+    if (parent.has(name)) return Result.Failed("$name already exists")
 
-    var out: DocumentFile? = null
+    var out: NewFile? = null
     try {
-      val input = resolver.openFileDescriptor(game.uri, "r") ?: throw IOException("Can't read ${game.relativePath}")
-      input.use { pfd ->
-        FileInputStream(pfd.fileDescriptor).use { fis ->
-          val src = fis.channel
-          val partition = XboxDisc.partitionOf(src) ?: throw IOException("Not an Xbox disc image")
-          val vd = readAt(src, partition + VOLUME + MAGIC.length, 16)
-          val root = Entry(ByteArray(0), ATTR_DIR, 0, 0, null)
-          root.children = readDir(src, partition, vd.getInt(0).toLong() and MASK, vd.getInt(4).toLong() and MASK, 0)
-          val fileTime = ByteArray(8).also { vd.position(8); vd.get(it) }
-          layout(root)
-          val total = totalBytes(root)
+      storage.read(game.uri) { src ->
+        val partition = XboxDisc.partitionOf(src) ?: throw IOException("Not an Xbox disc image")
+        val vd = readAt(src, partition + VOLUME + MAGIC.length, 16)
+        val root = Entry(ByteArray(0), ATTR_DIR, 0, 0, null)
+        root.children = readDir(src, partition, vd.getInt(0).toLong() and MASK, vd.getInt(4).toLong() and MASK, 0)
+        val fileTime = ByteArray(8).also { vd.position(8); vd.get(it) }
+        layout(root)
+        val total = totalBytes(root)
 
-          val created = parent.createFile("application/octet-stream", name) ?: throw IOException("Can't create $name")
-          out = created
-          val output = resolver.openFileDescriptor(created.uri, "w") ?: throw IOException("Can't write $name")
-          output.use { opfd ->
-            FileOutputStream(opfd.fileDescriptor).use { fos ->
-              val w = Writer(fos.channel)
-              writeHeader(w, root, fileTime)
-              var copied = 0L
-              emit(w, src, partition, root) { n ->
-                copied += n
-                progress(copied, total)
-                if (cancelled()) throw CancelledException()
-              }
-              w.zeros((IMAGE_MODULUS - w.position % IMAGE_MODULUS) % IMAGE_MODULUS)
-              w.flush()
-            }
+        val created = parent.create("application/octet-stream", name) ?: throw IOException("Can't create $name")
+        out = created
+        created.write { ch ->
+          val w = Writer(ch)
+          writeHeader(w, root, fileTime)
+          var copied = 0L
+          emit(w, src, partition, root) { n ->
+            copied += n
+            progress(copied, total)
+            if (cancelled()) throw CancelledException()
           }
+          w.zeros((IMAGE_MODULUS - w.position % IMAGE_MODULUS) % IMAGE_MODULUS)
+          w.flush()
         }
       }
     } catch (_: CancelledException) {
@@ -107,9 +96,7 @@ object XisoConverter {
 
     // The dump goes into the originals folder beside the XISO.
     val moved = try {
-      val originals = parent.findFile(ORIGINALS_FOLDER)?.takeIf { it.isDirectory }
-        ?: parent.createDirectory(ORIGINALS_FOLDER)
-      originals != null && DocumentsContract.moveDocument(resolver, game.uri, parent.uri, originals.uri) != null
+      parent.moveInto(ORIGINALS_FOLDER, game.uri)
     } catch (_: Exception) {
       false
     }
@@ -135,14 +122,6 @@ object XisoConverter {
     var offset = 0
     var left: Entry? = null
     var right: Entry? = null
-  }
-
-  private fun parentOf(context: Context, folder: Uri, relativePath: String): DocumentFile? {
-    var dir = DocumentFile.fromTreeUri(context, folder) ?: return null
-    for (segment in relativePath.split('/').dropLast(1)) {
-      dir = dir.findFile(segment)?.takeIf { it.isDirectory } ?: return null
-    }
-    return dir
   }
 
   private fun readAt(ch: FileChannel, pos: Long, n: Int): ByteBuffer {

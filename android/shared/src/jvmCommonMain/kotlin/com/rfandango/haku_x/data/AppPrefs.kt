@@ -1,37 +1,39 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.net.Uri
-import androidx.core.content.edit
-import com.rfandango.haku_x.NativeCoreActivity
-import java.util.Locale
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.edit
 
 /**
  * The app's settings, in the shared preferences file the core's activity
  * reads too (x1box_prefs: the name predates the native core).
  */
-class AppPrefs(context: Context) {
-  private val sp = context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+class AppPrefs(private val platform: AppPlatform) {
+  private val sp = platform.prefs(NAME)
 
   /**
    * The folders the library lists, in the order they were added (one line
    * each). Before there could be several, the one folder was
-   * KEY_GAMES_FOLDER, which still holds the first.
+   * KEY_GAMES_FOLDER, which still holds the first. The user's own: the
+   * library reads allGamesFolders.
    */
-  var gamesFolders: List<Uri>
+  var gamesFolders: List<String>
     get() {
       val list = sp.getString(KEY_GAMES_FOLDERS, null)
-        ?: return listOfNotNull(sp.getString(KEY_GAMES_FOLDER, null)?.let(Uri::parse))
-      return list.lines().filter { it.isNotBlank() }.map(Uri::parse)
+        ?: return listOfNotNull(sp.getString(KEY_GAMES_FOLDER, null))
+      return list.lines().filter { it.isNotBlank() }
     }
     set(value) = sp.edit {
       val folders = value.distinct()
       putString(KEY_GAMES_FOLDERS, folders.joinToString("\n"))
-      putString(KEY_GAMES_FOLDER, folders.firstOrNull()?.toString())
+      putString(KEY_GAMES_FOLDER, folders.firstOrNull())
     }
 
+  /** Every folder the library lists: the user's, then those the system gives (AppPlatform.providedGamesFolders). */
+  val allGamesFolders: List<String>
+    get() = (gamesFolders + platform.providedGamesFolders).distinct()
+
   /** The first games folder; setting it replaces the first (the setup's choice). */
-  var gamesFolderUri: Uri?
+  var gamesFolderUri: String?
     get() = gamesFolders.firstOrNull()
     set(value) {
       gamesFolders = listOfNotNull(value) + gamesFolders.drop(1)
@@ -48,18 +50,18 @@ class AppPrefs(context: Context) {
 
   /** Every frame presented at once, no vblank wait (read at game start). */
   var uncapped: Boolean
-    get() = sp.getBoolean(NativeCoreActivity.PREF_UNCAP, false)
-    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_UNCAP, value) }
+    get() = sp.getBoolean(PREF_UNCAP, false)
+    set(value) = sp.edit { putBoolean(PREF_UNCAP, value) }
 
   /** Shaders compiled off the render thread, draws needing one skipped meanwhile (read at game start). */
   var asyncShaders: Boolean
-    get() = sp.getBoolean(NativeCoreActivity.PREF_ASYNC_SHADERS, true)
-    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_ASYNC_SHADERS, value) }
+    get() = sp.getBoolean(PREF_ASYNC_SHADERS, true)
+    set(value) = sp.edit { putBoolean(PREF_ASYNC_SHADERS, value) }
 
   /** The game's cached shaders built before it starts (read at game start). */
   var prebuildShaders: Boolean
-    get() = sp.getBoolean(NativeCoreActivity.PREF_PREBUILD_SHADERS, true)
-    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_PREBUILD_SHADERS, value) }
+    get() = sp.getBoolean(PREF_PREBUILD_SHADERS, true)
+    set(value) = sp.edit { putBoolean(PREF_PREBUILD_SHADERS, value) }
 
   /** Reads take a quarter of the console's drives' time, the game's other threads running meanwhile (read at game start). */
   var consoleTiming: Boolean
@@ -82,29 +84,29 @@ class AppPrefs(context: Context) {
 
   /** Debug builds: the HLE GPU's stutter and hang monitor over the game (NativeCoreActivity). */
   var showHitches: Boolean
-    get() = sp.getBoolean(NativeCoreActivity.PREF_SHOW_HITCHES, true)
-    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_SHOW_HITCHES, value) }
+    get() = sp.getBoolean(PREF_SHOW_HITCHES, true)
+    set(value) = sp.edit { putBoolean(PREF_SHOW_HITCHES, value) }
 
   /** The HLE GPU's render scale, 1-4x the title's resolution (read at game start). */
   var renderScale: Int
-    get() = sp.getInt(NativeCoreActivity.PREF_SCALE, NativeCoreActivity.DEFAULT_SCALE)
-    set(value) = sp.edit { putInt(NativeCoreActivity.PREF_SCALE, value) }
+    get() = sp.getInt(PREF_SCALE, DEFAULT_SCALE)
+    set(value) = sp.edit { putInt(PREF_SCALE, value) }
 
   /** The picture's shape: auto, 4:3, 16:9 or stretch (read at game start). */
   var aspectRatio: String
-    get() = sp.getString(NativeCoreActivity.PREF_ASPECT, NativeCoreActivity.ASPECT_AUTO) ?: NativeCoreActivity.ASPECT_AUTO
-    set(value) = sp.edit { putString(NativeCoreActivity.PREF_ASPECT, value) }
+    get() = sp.getString(PREF_ASPECT, ASPECT_AUTO) ?: ASPECT_AUTO
+    set(value) = sp.edit { putString(PREF_ASPECT, value) }
 
   /** FXAA over each frame before it's scaled to the screen (read at game start). */
   var fxaa: Boolean
-    get() = sp.getBoolean(NativeCoreActivity.PREF_FXAA, false)
-    set(value) = sp.edit { putBoolean(NativeCoreActivity.PREF_FXAA, value) }
+    get() = sp.getBoolean(PREF_FXAA, false)
+    set(value) = sp.edit { putBoolean(PREF_FXAA, value) }
 
   /** How a picture smaller than the screen is scaled up: bilinear or sgsr (read at game start). */
   var upscaleFilter: String
-    get() = sp.getString(NativeCoreActivity.PREF_UPSCALE, NativeCoreActivity.UPSCALE_BILINEAR)
-      ?: NativeCoreActivity.UPSCALE_BILINEAR
-    set(value) = sp.edit { putString(NativeCoreActivity.PREF_UPSCALE, value) }
+    get() = sp.getString(PREF_UPSCALE, UPSCALE_BILINEAR)
+      ?: UPSCALE_BILINEAR
+    set(value) = sp.edit { putString(PREF_UPSCALE, value) }
 
   // The console's video settings, as its dashboard keeps them (EEPROM video
   // flags and the AV cable): games choose their display modes from these.
@@ -188,12 +190,12 @@ class AppPrefs(context: Context) {
     set(value) = sp.edit { if (value == null) remove(KEY_CLOCK_OFFSET) else putLong(KEY_CLOCK_OFFSET, value) }
 
   /** The game about to run: NativeCoreActivity falls back to dvdUri. */
-  fun rememberLaunch(uri: Uri, relativePath: String?, title: String?) {
+  fun rememberLaunch(uri: String, relativePath: String?, title: String?) {
     sp.edit(commit = true) {
-      putString(KEY_DVD_URI, uri.toString())
+      putString(KEY_DVD_URI, uri)
       remove(KEY_DVD_PATH)
-      putString("current_game_relative_path", relativePath)
-      putString("current_game_title", title)
+      putString(KEY_GAME_PATH, relativePath)
+      putString(KEY_GAME_TITLE, title)
     }
   }
 
@@ -203,7 +205,7 @@ class AppPrefs(context: Context) {
    * grid's go, and a last game or games folders whose access was revoked are
    * forgotten (with none left, the setup runs again).
    */
-  fun dropStale(lastGameUsable: Boolean, usableFolders: List<Uri>) {
+  fun dropStale(lastGameUsable: Boolean, usableFolders: List<String>) {
     val folders = gamesFolders
     if (usableFolders.size != folders.size) {
       gamesFolders = folders.filter { it in usableFolders }
@@ -225,11 +227,27 @@ class AppPrefs(context: Context) {
     }
   }
 
-  val lastGameUri: Uri? get() = sp.getString(KEY_DVD_URI, null)?.let(Uri::parse)
+  val lastGameUri: String? get() = sp.getString(KEY_DVD_URI, null)
   val lastGamePath: String? get() = sp.getString(KEY_DVD_PATH, null)
+  /** The running game's path in its folder and its title (rememberLaunch). */
+  val currentGamePath: String? get() = sp.getString(KEY_GAME_PATH, null)
+  val currentGameTitle: String? get() = sp.getString(KEY_GAME_TITLE, null)
 
   companion object {
     const val NAME = "x1box_prefs"
+    // read by the core's activity as well
+    const val PREF_UNCAP = "uncap_fps"
+    const val PREF_ASYNC_SHADERS = "async_shaders"
+    const val PREF_PREBUILD_SHADERS = "prebuild_shaders"
+    const val PREF_SHOW_HITCHES = "show_hitches"
+    const val PREF_SCALE = "render_scale"
+    const val DEFAULT_SCALE = 1
+    const val PREF_ASPECT = "aspect_ratio"
+    const val ASPECT_AUTO = "auto"
+    const val PREF_FXAA = "fxaa"
+    const val PREF_UPSCALE = "upscale_filter"
+    const val UPSCALE_BILINEAR = "bilinear"
+    const val UPSCALE_SGSR = "sgsr"
     private const val KEY_GAMES_FOLDER = "gamesFolderUri"
     private const val KEY_GAMES_FOLDERS = "gamesFolders"
     private const val KEY_SETUP_COMPLETE = "setup_complete"
@@ -243,6 +261,8 @@ class AppPrefs(context: Context) {
     const val THEME_DARK = "dark"
     private const val KEY_DVD_URI = "dvdUri"
     private const val KEY_DVD_PATH = "dvdPath"
+    private const val KEY_GAME_PATH = "current_game_relative_path"
+    private const val KEY_GAME_TITLE = "current_game_title"
     private const val KEY_SCREEN_FORMAT = "video_screen_format"
     private const val KEY_480P = "video_480p"
     private const val KEY_720P = "video_720p"
@@ -289,13 +309,13 @@ class AppPrefs(context: Context) {
       return f
     }
 
-    /** The language auto stands for: the phone's, or English when the Xbox lacks it. */
-    fun autoLanguage(): String =
-      Locale.getDefault().language.takeIf { it in XBOX_LANGUAGES } ?: XBOX_LANGUAGES[0]
+    /** The language auto stands for: the device's, or English when the Xbox lacks it. */
+    fun autoLanguage(platform: AppPlatform): String =
+      platform.device.language.takeIf { it in XBOX_LANGUAGES } ?: XBOX_LANGUAGES[0]
 
     /** The EEPROM's language (XC_LANGUAGE: 1 English ... 9 Portuguese) for a language setting. */
-    fun xboxLanguage(language: String): Int {
-      val code = if (language == LANG_AUTO) autoLanguage() else language
+    fun xboxLanguage(platform: AppPlatform, language: String): Int {
+      val code = if (language == LANG_AUTO) autoLanguage(platform) else language
       return XBOX_LANGUAGES.indexOf(code).coerceAtLeast(0) + 1
     }
   }

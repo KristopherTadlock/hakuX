@@ -121,6 +121,9 @@ val syncModAssets = tasks.register<Sync>("syncModAssets") {
 tasks.named("preBuild") { dependsOn(syncModAssets) }
 
 dependencies {
+  // The screens, view models and data, shared with the Linux app.
+  implementation(project(":shared"))
+
   implementation("androidx.core:core-ktx:1.15.0")
   implementation("androidx.documentfile:documentfile:1.0.1")
 
@@ -136,7 +139,7 @@ dependencies {
   implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
   debugImplementation("androidx.compose.ui:ui-tooling")
 
-  // JVM unit tests (the hard disk image formats: data/hdd)
+  // JVM unit tests (the shared code's own are in :shared)
   testImplementation("junit:junit:4.13.2")
 }
 

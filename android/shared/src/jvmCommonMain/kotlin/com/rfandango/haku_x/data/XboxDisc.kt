@@ -1,9 +1,6 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.net.Uri
-import java.io.FileInputStream
+import com.rfandango.haku_x.platform.AppPlatform
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -93,7 +90,7 @@ class XboxDisc private constructor(private val ch: FileChannel, private val part
     }
 
   /** The title image ($$XTIMAGE, else the save image $$XSIMAGE), or null. */
-  fun titleImage(): Bitmap? =
+  fun titleImage(): Pixels? =
     (section("\$\$XTIMAGE") ?: section("\$\$XSIMAGE"))?.let(XprImage::decode)
 
   /** A section's raw bytes by name: section headers at 0x120, 0x11C of them, 0x38 bytes each. */
@@ -142,13 +139,8 @@ class XboxDisc private constructor(private val ch: FileChannel, private val part
     private val PARTITIONS = longArrayOf(0L, 0x18300000L, 0xFD90000L, 0x2080000L)
 
     /** Opens the image at uri and runs use on it; null when it isn't an Xbox disc or can't be read. */
-    fun <T> open(context: Context, uri: Uri, use: (XboxDisc) -> T): T? = try {
-      context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-        FileInputStream(pfd.fileDescriptor).use { fis ->
-          val ch = fis.channel
-          partitionOf(ch)?.let { use(XboxDisc(ch, it)) }
-        }
-      }
+    fun <T> open(platform: AppPlatform, uri: String, use: (XboxDisc) -> T): T? = try {
+      platform.storage.read(uri) { ch -> partitionOf(ch)?.let { use(XboxDisc(ch, it)) } }
     } catch (_: Exception) {
       null
     }

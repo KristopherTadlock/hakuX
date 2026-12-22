@@ -1,7 +1,7 @@
 package com.rfandango.haku_x.data
 
-import android.content.Context
-import android.graphics.Bitmap
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.writePng
 import java.io.File
 import java.security.MessageDigest
 import java.util.Properties
@@ -39,8 +39,7 @@ data class DiscInfo(
  * <key>.info (title, ID, version, regions, partition) and <key>.png when the disc has
  * an icon. Entries for images no longer in the library go (retainOnly).
  */
-class DiscInfoCache(context: Context) {
-  private val app = context.applicationContext
+class DiscInfoCache(private val platform: AppPlatform) {
   private val dir = File(app.filesDir, "disc_info")
 
   /** The info read before, or null when this disc hasn't been read yet. */
@@ -69,16 +68,16 @@ class DiscInfoCache(context: Context) {
 
   /** Reads the disc and keeps what it says. Null when it can't be read now (it's tried again next time). Blocking. */
   fun read(game: Game): DiscInfo? {
-    val read = XboxDisc.open(app, game.uri) {
+    val read = XboxDisc.open(platform, game.uri) {
       DiscInfo(it.titleName, it.titleId, it.version, it.regions, it.partitionOffset, null) to it.titleImage()
     } ?: return null
-    val (info, bitmap) = read
+    val (info, image) = read
     val key = key(game)
     dir.mkdirs()
     var icon: File? = null
-    if (bitmap != null) {
+    if (image != null) {
       val tmp = File(dir, "$key.tmp")
-      tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+      tmp.outputStream().use { writePng(image, it) }
       icon = File(dir, "$key.png").takeIf { tmp.renameTo(it) }
     }
     store(key, info)
