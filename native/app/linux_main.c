@@ -1,8 +1,8 @@
 /*
- * hakuX native core, app front end — Linux's: the hakux program, one game a
+ * hakuX native core, app front end — Linux's: the hakux-game program, one game a
  * run, started by the session or the hakuX app with session.c's arguments:
  *
- *   hakux <disc path | none> <hdd folder> [option...]
+ *   hakux-game <disc path | none> <hdd folder> [option...]
  *
  * The threads: this one reads the gamepads (SDL3) and watches the run;
  * another presents on the display (hw/xbox/hle/vk/wsi_kms.c); the core has

@@ -1,6 +1,6 @@
-# Linux: the hakux program (native/app/linux_main.c), one game a run.
+# Linux: the hakux-game program (native/app/linux_main.c), one game a run.
 if(NOT ANDROID)
-  add_executable(hakux
+  add_executable(hakux-game
     "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_main.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/pad_sdl.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/session.c"
@@ -9,10 +9,10 @@ if(NOT ANDROID)
     "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
   )
-  target_link_libraries(hakux PRIVATE hakux_native hakux_hle SDL3::SDL3)
-  target_link_options(hakux PRIVATE -Wl,--gc-sections)
-  target_compile_options(hakux PRIVATE -Wall -Wno-unused-parameter)
-  install(TARGETS hakux RUNTIME DESTINATION bin)
+  target_link_libraries(hakux-game PRIVATE hakux_native hakux_hle SDL3::SDL3)
+  target_link_options(hakux-game PRIVATE -Wl,--gc-sections)
+  target_compile_options(hakux-game PRIVATE -Wall -Wno-unused-parameter)
+  install(TARGETS hakux-game RUNTIME DESTINATION lib)
   return()
 endif()
 

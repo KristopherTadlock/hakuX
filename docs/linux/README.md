@@ -13,13 +13,13 @@ and SDL3 (3.4) installed where CMake finds it. glibc 2.38 or later.
 tools/native/fetch-deps.sh <native-deps> linux
 cmake -S native -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DNC_DEPS=<native-deps>
-ninja -C build/linux hakux
+ninja -C build/linux hakux-game
 ```
 
 ## Run
 
 ```
-hakux <disc image | none> <hard disk folder> [option...]
+hakux-game <disc image | none> <hard disk folder> [option...]
 ```
 
 The options are the app's (`native/app/session.c`, `native/core/options.h`).

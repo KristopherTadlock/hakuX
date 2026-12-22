@@ -46,17 +46,17 @@ jobs:
       - run: |
           cmake -S native -B build/linux -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release -DNC_DEPS="$RUNNER_TEMP/deps" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
-      - run: ninja -k 0 -C build/linux hakux xboxrun
+      - run: ninja -k 0 -C build/linux hakux-game xboxrun
       - name: What it is and needs
         run: |
-          file build/linux/hakux
-          readelf -d build/linux/hakux | grep NEEDED
-          build/linux/hakux; test $? -eq 1     # its usage: it loads and starts
+          file build/linux/hakux-game
+          readelf -d build/linux/hakux-game | grep NEEDED
+          build/linux/hakux-game; test $? -eq 1     # its usage: it loads and starts
         shell: bash {0}
       - uses: actions/upload-artifact@v4
         with:
-          name: hakux-linux-arm64
-          path: build/linux/hakux
+          name: hakux-game-linux-arm64
+          path: build/linux/hakux-game
 
   android:
     if: github.repository != 'rfandango/hakuX'

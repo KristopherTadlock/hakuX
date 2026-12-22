@@ -15,14 +15,13 @@ on Android, from the same sources. Android's behaviour does not change.
 |---|---|---|
 | 01 Platform seams in the native core | `linux/01-platform-seams` | builds for Android and Linux; not run on a device |
 | 02 Linux native host: `hakux`, CI | `linux/02-native-host` | builds, starts (its usage), host tests pass; no game run yet |
-| 03 Shared Kotlin module (`:shared`): settings, per-game settings, controllers, savestates, library, mods, network, HDD tools | | not started |
-| 04 Linux app (`:linuxApp`): shell, library, settings, starting a game | | not started |
-| 05 In-game menu, savestates, cheats and overlays on Linux | | not started |
-| 06 Packaging: launcher script, trimmed Java runtime, first run | | not started |
-| 07 Thimsy OS: package, emulator definition, hotkey profile, Nano's paths (on `linux-next`) | | not started |
+| 03 Shared Kotlin module (`:shared`): the app's data, view models and screens | `linux/03-shared-app` | in work |
+| 04 Linux app (`:linuxApp`): supervisor, window, input, Java runtime, tarball | `linux/04-linux-shell` | in work |
+| 05 In-game menu, savestates, cheats, players and overlays, in the game program | `linux/05-in-game` | in work |
+| 06 Thimsy OS: package, emulator definitions, hotkey profile, Nano's paths | thimsy-os, `hakux-linux` | in work |
 
-Nothing past 02 should be stacked before a device has shown a game: the
-display path below is the port's main risk.
+They meet in [01-run-contract.md](01-run-contract.md). No device has shown a
+game yet; the display path below is the port's main risk.
 
 ## Shared core and platform layers (native)
 
