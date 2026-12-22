@@ -25,7 +25,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y clang ninja-build
       - run: tools/native/fetch-deps.sh "$RUNNER_TEMP/deps" tests
       - run: cmake -S tests/hle -B build/hle-tests -G Ninja -DCMAKE_C_COMPILER=clang -DNC_DEPS="$RUNNER_TEMP/deps"
-      - run: ninja -C build/hle-tests
+      - run: ninja -k 0 -C build/hle-tests
       - run: ctest --test-dir build/hle-tests --output-on-failure
 
   linux:
@@ -46,7 +46,7 @@ jobs:
       - run: |
           cmake -S native -B build/linux -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DCMAKE_BUILD_TYPE=Release -DNC_DEPS="$RUNNER_TEMP/deps" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
-      - run: ninja -C build/linux hakux xboxrun
+      - run: ninja -k 0 -C build/linux hakux xboxrun
       - name: What it is and needs
         run: |
           file build/linux/hakux
@@ -78,6 +78,6 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$NDK/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
             -DNC_DEPS="$RUNNER_TEMP/deps"
-      - run: ninja -C build/native/core hakuxcore xboxrun
+      - run: ninja -k 0 -C build/native/core hakuxcore xboxrun
       - run: ANDROID_NDK="$ANDROID_HOME/ndk/$NDK" bash tools/native/app-libs.sh
       - run: cd android && bash ./gradlew --no-daemon assembleDebug
