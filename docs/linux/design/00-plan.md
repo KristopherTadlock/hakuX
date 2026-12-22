@@ -15,7 +15,7 @@ on Android, from the same sources. Android's behaviour does not change.
 |---|---|---|
 | 01 Platform seams in the native core | `linux/01-platform-seams` | builds for Android and Linux; not run on a device |
 | 02 Linux native host: `hakux`, CI | `linux/02-native-host` | builds, starts (its usage), host tests pass; no game run yet |
-| 03 Shared Kotlin module (`:shared`): the app's data, view models and screens | `linux/03-shared-app` | in work |
+| 03 Shared Kotlin module (`:shared`): the app's data, view models and screens | `linux/03-shared-app` | builds for Android and the JVM, unit tests pass; not run on a device ([03-shared-app.md](03-shared-app.md)) |
 | 04 Linux app (`:linuxApp`): supervisor, window, input, Java runtime, tarball | `linux/04-linux-shell` | in work |
 | 05 In-game menu, savestates, cheats, players and overlays, in the game program | `linux/05-in-game` | in work |
 | 06 Thimsy OS: package, emulator definitions, hotkey profile, Nano's paths | thimsy-os, `hakux-linux` | in work |
@@ -65,8 +65,8 @@ No copy is added over Android.
 - **Custom drivers** (Turnip through adrenotools) are Android's only.
 - **Stacked view** on two panels, and an output unplugged during a game, are
   not handled here.
-- **Rebound controls** wait for item 03: until then pads have the default
-  layout, by position.
+- **Rebound controls**: item 03 writes them in the `ui=` file, item 05 reads
+  it. Until both are in, pads have the default layout, by position.
 - **Overlays** (FPS, stutter lines, loading, the twin-console notice): item 05.
 
 ## To check on a device

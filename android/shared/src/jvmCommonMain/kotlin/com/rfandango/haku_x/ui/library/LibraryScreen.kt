@@ -310,9 +310,9 @@ private fun GameList(
             .background(colors.surface)
             .border(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
             .onFocusChanged { focused = it.isFocused }
-            // a controller's Y, or its select (sent as Menu), opens the menu
+            // a controller's Y, or its select (Android sends it as Menu too), opens the menu
             .onKeyEvent { e ->
-              if (e.key != Key.ButtonY && e.key != Key.Menu) return@onKeyEvent false
+              if (e.key != Key.ButtonY && e.key != Key.ButtonSelect && e.key != Key.Menu) return@onKeyEvent false
               if (e.type == KeyEventType.KeyUp) menuFor = game.uri
               true
             }
