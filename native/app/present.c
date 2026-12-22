@@ -1,9 +1,9 @@
 /*
  * hakuX native core, app front end — presenting the HLE GPU's front image.
  *
- * Once per display refresh the window's thread hands its Android window to
+ * Once per display refresh the window's thread hands its window to
  * the HLE GPU's presenter (hw/xbox/hle/vk/swapchain.h), which draws the
- * front frame into it through a Vulkan swapchain: here, the frame's place in
+ * front frame into one of its images: here, the frame's place in
  * the window (letterboxed to the chosen shape) and the anti-aliasing chosen
  * (nc_present_set_fxaa, nc_present_set_upscale).
  */
@@ -163,7 +163,7 @@ static void wait_next_vsync(void)
     clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
 }
 
-bool nc_present_frame(struct ANativeWindow *win)
+bool nc_present_frame(struct HleWindow *win)
 {
     count_frames();
     debug_poll();

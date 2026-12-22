@@ -29,6 +29,12 @@ add_library(nc_glib STATIC "${CMAKE_CURRENT_SOURCE_DIR}/compat/glib/glib.c")
 target_include_directories(nc_glib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/compat/glib")
 set(NC_VSH "${NC_DEPS}/root/subprojects/nv2a_vsh_cpu/src")
 
+# The platform's part of the HLE GPU: the window's images (vk/wsi.h), guest
+# RAM shared with the GPU (uma/uma.h) and its import (vk/ram_import.h).
+if(ANDROID)
+  set(NC_HLE_PLATFORM ${NC_HLE}/uma/uma_ahb.c ${NC_HLE}/vk/ram_import_ahb.c ${NC_HLE}/vk/wsi_android.c)
+endif()
+
 # Every HLE GPU source.
 add_library(hakux_hle STATIC
   ${NC_HLE}/hle.c
@@ -55,7 +61,8 @@ add_library(hakux_hle STATIC
   ${NC_HLE}/shader/vsh.c
   ${NC_HLE}/tex/xdk_res.c
   ${NC_HLE}/tex/xg_swizzle.c
-  ${NC_HLE}/uma/uma.c
+  ${NC_HLE}/uma/uma_check.c
+  ${NC_HLE_PLATFORM}
   ${NC_HLE}/util/thread.c
   ${NC_HLE}/vk/back.c
   ${NC_HLE}/vk/display.c

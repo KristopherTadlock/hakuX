@@ -11,6 +11,8 @@
 #include "hw/xbox/hle/vk/batch.h"
 #include "hw/xbox/hle/vk/compat.h"
 #include "hw/xbox/hle/vk/quirks.h"
+#include "hw/xbox/hle/vk/ram_import.h"
+#include "hw/xbox/hle/vk/wsi.h"
 
 #include "hw/xbox/hle/prop.h"
 
@@ -103,7 +105,7 @@ void hle_vk_set_ready(void)
     hle_atomic_set(&g_ready, true);
 }
 
-static bool has_ext(const VkExtensionProperties *e, uint32_t n, const char *name)
+bool hle_vk_has_ext(const VkExtensionProperties *e, uint32_t n, const char *name)
 {
     for (uint32_t i = 0; i < n; i++) {
         if (strcmp(e[i].extensionName, name) == 0) {
@@ -111,6 +113,19 @@ static bool has_ext(const VkExtensionProperties *e, uint32_t n, const char *name
         }
     }
     return false;
+}
+
+/* name into the n in e, unless it's there (two of the device's parts may
+ * ask for the same one). */
+static uint32_t add_ext(const char **e, uint32_t n, const char *name)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        if (!strcmp(e[i], name)) {
+            return n;
+        }
+    }
+    e[n] = name;
+    return n + 1;
 }
 
 static void need(HleCaps *c, bool ok, const char *what)
@@ -168,7 +183,7 @@ static void caps_override(HleCaps *c)
         { "cbc", offsetof(HleCaps, cbc) },           { "d24s8", offsetof(HleCaps, d24s8) },
         { "4444", offsetof(HleCaps, x4444) },        { "bindless", offsetof(HleCaps, bindless) },
         { "dclamp", offsetof(HleCaps, depth_clamp) },
-        { "bda", offsetof(HleCaps, bda) },           { "ahb", offsetof(HleCaps, ahb) },
+        { "bda", offsetof(HleCaps, bda) },           { "ahb", offsetof(HleCaps, ram_import) },
         { "fbfetch", offsetof(HleCaps, fbfetch) },   { "vk13", offsetof(HleCaps, vk13) },
         { "dynrender", offsetof(HleCaps, dyn_render) }, { "sync2", offsetof(HleCaps, sync2) },
         { "eds1", offsetof(HleCaps, eds1) },         { "eds2", offsetof(HleCaps, eds2) },
@@ -226,22 +241,17 @@ int hle_vk_init(void)
         .pApplicationName = "hakuX-hle",
         .apiVersion = force11 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_3,
     };
-    /* the window's surface (vk/swapchain.c): where the loader has it */
+    /* the window's images (vk/wsi.h): where the loader has what they need */
     uint32_t nie = 0;
     vkEnumerateInstanceExtensionProperties(NULL, &nie, NULL);
     g_autofree VkExtensionProperties *iext = g_new(VkExtensionProperties, nie ? nie : 1);
     vkEnumerateInstanceExtensionProperties(NULL, &nie, iext);
-    const char *iexts[2];
-    uint32_t nix = 0;
-    if (has_ext(iext, nie, VK_KHR_SURFACE_EXTENSION_NAME) &&
-        has_ext(iext, nie, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
-        iexts[nix++] = VK_KHR_SURFACE_EXTENSION_NAME;
-        iexts[nix++] = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
-    }
+    const char *iexts[HLE_WSI_EXTS];
+    const int nix = hle_wsi_instance_exts(iext, nie, iexts);
     VkInstanceCreateInfo ici = {
         .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
         .pApplicationInfo = &app,
-        .enabledExtensionCount = nix, .ppEnabledExtensionNames = iexts,
+        .enabledExtensionCount = nix > 0 ? (uint32_t)nix : 0, .ppEnabledExtensionNames = iexts,
     };
     if (vkCreateInstance(&ici, NULL, &v->inst) != VK_SUCCESS) {
         hle_log("hakuX-hle-back", "vk: vkCreateInstance failed");
@@ -279,37 +289,38 @@ int hle_vk_init(void)
     vkEnumerateDeviceExtensionProperties(v->phys, NULL, &ne, NULL);
     g_autofree VkExtensionProperties *ext = g_new(VkExtensionProperties, ne);
     vkEnumerateDeviceExtensionProperties(v->phys, NULL, &ne, ext);
-    bool e_vids = has_ext(ext, ne, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
-    bool e_eds2 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
-    bool e_cbc = has_ext(ext, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
-    bool e_pv = has_ext(ext, ne, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
-    bool e_dce = has_ext(ext, ne, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
-    bool e_4444 = has_ext(ext, ne, VK_EXT_4444_FORMATS_EXTENSION_NAME);
-    bool e_iu8x = has_ext(ext, ne, "VK_EXT_index_type_uint8");
-    bool e_iu8k = has_ext(ext, ne, "VK_KHR_index_type_uint8");
-    bool e_ahb = has_ext(ext, ne,
-                         VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) &&
-                 has_ext(ext, ne, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
-    bool e_eds3 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
-    bool e_gpl = has_ext(ext, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
-                 has_ext(ext, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
-    bool e_lr = has_ext(ext, ne, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
-    bool e_pd = has_ext(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    bool e_vids = hle_vk_has_ext(ext, ne, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+    bool e_eds2 = hle_vk_has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
+    bool e_cbc = hle_vk_has_ext(ext, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+    bool e_pv = hle_vk_has_ext(ext, ne, VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
+    bool e_dce = hle_vk_has_ext(ext, ne, VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME);
+    bool e_4444 = hle_vk_has_ext(ext, ne, VK_EXT_4444_FORMATS_EXTENSION_NAME);
+    bool e_iu8x = hle_vk_has_ext(ext, ne, "VK_EXT_index_type_uint8");
+    bool e_iu8k = hle_vk_has_ext(ext, ne, "VK_KHR_index_type_uint8");
+    bool e_eds3 = hle_vk_has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+    bool e_gpl = hle_vk_has_ext(ext, ne, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) &&
+                 hle_vk_has_ext(ext, ne, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+    bool e_lr = hle_vk_has_ext(ext, ne, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+    bool e_pd = hle_vk_has_ext(ext, ne, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
     /* Below 1.3 (vk/compat.c): what 1.2 and 1.3 made core, from extensions;
      * a 1.2 device has 1.2's in its core (the structs are core 1.2's then) */
     const uint32_t api = force11 ? VK_API_VERSION_1_1 : v->props.apiVersion;
     const bool v13 = api >= VK_API_VERSION_1_3, v12 = api >= VK_API_VERSION_1_2;
-    bool e_tl = v12 || has_ext(ext, ne, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
-    bool e_di = v12 || has_ext(ext, ne, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
-    bool e_bda = v12 || has_ext(ext, ne, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
-    bool e_hqr = v12 || has_ext(ext, ne, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
-    bool e_s2 = has_ext(ext, ne, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    /* the platform's: guest RAM's import, the window's images */
+    const char *x_ram[HLE_RAM_IMPORT_EXTS], *x_wsi[HLE_WSI_EXTS];
+    const int n_ram = hle_ram_import_exts(ext, ne, api, x_ram);
+    const int n_wsi = hle_wsi_device_exts(ext, ne, api, x_wsi);
+    bool e_tl = v12 || hle_vk_has_ext(ext, ne, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+    bool e_di = v12 || hle_vk_has_ext(ext, ne, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+    bool e_bda = v12 || hle_vk_has_ext(ext, ne, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+    bool e_hqr = v12 || hle_vk_has_ext(ext, ne, VK_EXT_HOST_QUERY_RESET_EXTENSION_NAME);
+    bool e_s2 = hle_vk_has_ext(ext, ne, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
     /* KHR_dynamic_rendering needs depth_stencil_resolve (and create_renderpass2) below 1.2 */
-    bool e_dr = has_ext(ext, ne, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) &&
-                (v12 || (has_ext(ext, ne, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME) &&
-                         has_ext(ext, ne, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)));
-    bool e_eds1 = has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
-    bool e_pcc = has_ext(ext, ne, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME);
+    bool e_dr = hle_vk_has_ext(ext, ne, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) &&
+                (v12 || (hle_vk_has_ext(ext, ne, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME) &&
+                         hle_vk_has_ext(ext, ne, VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME)));
+    bool e_eds1 = hle_vk_has_ext(ext, ne, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    bool e_pcc = hle_vk_has_ext(ext, ne, VK_EXT_PIPELINE_CREATION_CACHE_CONTROL_EXTENSION_NAME);
     if (api < VK_API_VERSION_1_1) {     /* no vkGetPhysicalDeviceFeatures2 */
         hle_log("hakuX-hle-back", "vk: \"%s\" is a Vulkan 1.0 device", v->props.deviceName);
         snprintf(g_hle_unavailable, sizeof(g_hle_unavailable), "%s lacks vulkan1.1",
@@ -327,9 +338,10 @@ int hle_vk_init(void)
             o += snprintf(mt + o, sizeof(mt) - (size_t)o, " %u:%x", i, mp.memoryTypes[i].propertyFlags);
         }
         hle_log("hakuX-hle-back", "vk: memory: host_ptr=%d dma_buf=%d fd=%d ahb=%d, types%s",
-                has_ext(ext, ne, "VK_EXT_external_memory_host"),
-                has_ext(ext, ne, "VK_EXT_external_memory_dma_buf"),
-                has_ext(ext, ne, "VK_KHR_external_memory_fd"), e_ahb, mt);
+                hle_vk_has_ext(ext, ne, "VK_EXT_external_memory_host"),
+                hle_vk_has_ext(ext, ne, "VK_EXT_external_memory_dma_buf"),
+                hle_vk_has_ext(ext, ne, "VK_KHR_external_memory_fd"),
+                hle_vk_has_ext(ext, ne, "VK_ANDROID_external_memory_android_hardware_buffer"), mt);
     }
 
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT q_vids = {
@@ -433,7 +445,7 @@ int hle_vk_init(void)
     /* The floor: what every path needs. What some drivers lack and the back
      * end works without (Mali, Xclipse, PowerVR) is enabled where present,
      * the device Adreno gets unchanged: logicOp, dualSrcBlend, BC, EDS2,
-     * provoking vertex, depth clip, uint8 indices, BDA, AHB, vertex input. */
+     * provoking vertex, depth clip, uint8 indices, BDA, the RAM import, vertex input. */
     memset(c, 0, sizeof(*c));
     c->floor_ok = true;
     need(c, v->qfam != UINT32_MAX, "graphics queue");
@@ -497,7 +509,7 @@ int hle_vk_init(void)
                    ((dp.optimalTilingFeatures & lin) == lin || (fp.optimalTilingFeatures & lin) != lin);
     }
     c->bda = v13 ? q12.bufferDeviceAddress : e_bda && q_bda.bufferDeviceAddress;
-    c->ahb = e_ahb;
+    c->ram_import = n_ram >= 0;
     c->max_lod_bias = v->props.limits.maxSamplerLodBias;
     /* (unused, enabled where present: on 1.3 only) */
     c->gpl = v13 && e_gpl && q_gpl.graphicsPipelineLibrary;
@@ -505,18 +517,18 @@ int hle_vk_init(void)
               q_eds3.extendedDynamicState3ColorBlendEquation &&
               q_eds3.extendedDynamicState3ColorWriteMask &&
               q_eds3.extendedDynamicState3LogicOpEnable;
-    c->descriptor_buffer = has_ext(ext, ne, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
-    c->maint5 = has_ext(ext, ne, "VK_KHR_maintenance5");
+    c->descriptor_buffer = hle_vk_has_ext(ext, ne, VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
+    c->maint5 = hle_vk_has_ext(ext, ne, "VK_KHR_maintenance5");
     /* local read is dynamic rendering's: 1.3 devices only */
     c->local_read = v13 && e_lr && q_lr.dynamicRenderingLocalRead;
     c->fbfetch = c->local_read && !getenv("HAKUX_HLE_NO_FBFETCH");
-    c->exec_props = has_ext(ext, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+    c->exec_props = hle_vk_has_ext(ext, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
     c->aniso = q.features.samplerAnisotropy;
     c->host_query_reset = v13 ? q12.hostQueryReset : e_hqr && q_hqr.hostQueryReset;
     c->cache_control = v13 ? q13.pipelineCreationCacheControl
                            : e_pcc && q_pcc.pipelineCreationCacheControl;
     c->occl_precise = q.features.occlusionQueryPrecise;
-    c->swapchain = nix && has_ext(ext, ne, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    c->swapchain = nix >= 0 && n_wsi >= 0;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(v->phys, VK_FORMAT_R16G16_SSCALED, &fp);
     c->sscaled = fp.bufferFeatures & VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT;
@@ -637,7 +649,7 @@ int hle_vk_init(void)
     if (c->gpl) chain(&tail, &f_gpl);
     if (c->fbfetch) chain(&tail, &f_lr);
 
-    const char *exts[32];
+    const char *exts[40];
     uint32_t nx = 0;
     if (!v13) {
         if (!v12) {                     /* core in 1.2 */
@@ -664,9 +676,8 @@ int hle_vk_init(void)
     if (u_dce) exts[nx++] = VK_EXT_DEPTH_CLIP_ENABLE_EXTENSION_NAME;
     if (u_4444) exts[nx++] = VK_EXT_4444_FORMATS_EXTENSION_NAME;
     if (u_iu8) exts[nx++] = e_iu8k ? "VK_KHR_index_type_uint8" : "VK_EXT_index_type_uint8";
-    if (c->ahb) {
-        exts[nx++] = VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
-        exts[nx++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+    for (int i = 0; c->ram_import && i < n_ram; i++) {
+        nx = add_ext(exts, nx, x_ram[i]);
     }
     if (c->eds3) exts[nx++] = VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME;
     if (c->gpl) {
@@ -679,8 +690,8 @@ int hle_vk_init(void)
             exts[nx++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
         }
     }
-    if (c->swapchain) {
-        exts[nx++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    for (int i = 0; c->swapchain && i < n_wsi; i++) {
+        nx = add_ext(exts, nx, x_wsi[i]);
     }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {
@@ -703,8 +714,6 @@ int hle_vk_init(void)
     hle_batch_install(&v->t);           /* strip batching sees every recorded command */
     g_hle_glsl_vk11 = !c->vk13;
     v->t.vkGetDeviceQueue(v->dev, v->qfam, 0, &v->queue);
-    v->get_ahb_props = c->ahb ? (PFN_vkGetAndroidHardwareBufferPropertiesANDROID)
-        vkGetDeviceProcAddr(v->dev, "vkGetAndroidHardwareBufferPropertiesANDROID") : NULL;
     hle_log("hakuX-hle-back", "vk: device \"%s\" api %u.%u.%u driver 0x%x floor=ok "
             "plus: gpl=%d eds3=%d dbuf=%d m5=%d sscaled=%d local_read=%d fbfetch=%d cache_control=%d "
             "swapchain=%d",
@@ -714,9 +723,9 @@ int hle_vk_init(void)
             c->gpl, c->eds3, c->descriptor_buffer, c->maint5, c->sscaled,
             c->local_read, c->fbfetch, c->cache_control, c->swapchain);
     hle_log("hakuX-hle-back", "vk: bc=%d vids=%d push=%d push_desc=%d cbc=%d cbc_any=%d "
-            "x4444=%d d24s8=%d bda=%d ahb=%d vk13=%d dyn_render=%d sync2=%d eds1=%d eds2=%d "
+            "x4444=%d d24s8=%d bda=%d ram_import=%d vk13=%d dyn_render=%d sync2=%d eds1=%d eds2=%d "
             "bindless=%d depth_clamp=%d (0: the substitute runs)", c->bc, c->vids, c->push,
-            c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->bda, c->ahb, c->vk13,
+            c->push_desc, c->cbc, c->cbc_any, c->x4444, c->d24s8, c->bda, c->ram_import, c->vk13,
             c->dyn_render, c->sync2, c->eds1, c->eds2, c->bindless, c->depth_clamp);
     hle_quirks_init(v->phys);           /* what this driver needs worked around */
     return 0;

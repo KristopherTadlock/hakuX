@@ -1,9 +1,10 @@
 /*
  * hakuX HLE GPU — the window's presenter (swapchain.h): the front frame
- * (display.h) drawn into the app's window through a Vulkan swapchain, once
+ * (display.h) drawn into one of the window's images (wsi.h: a Vulkan
+ * swapchain's on Android, the display's own scanout buffers on Linux), once
  * per display refresh, on the window's thread (native/app/present.c).
  *
- * Each refresh: a swapchain image (waiting for one paces the thread to the
+ * Each refresh: a window image (waiting for one paces the thread to the
  * panel: FIFO), the front frame, and one pass that letterboxes the frame
  * into the image, the rest black, through the display's gamma ramp. The
  * anti-aliasing on the way:
@@ -23,9 +24,8 @@
  * puts our reads of a frame after its writes, and the render thread's next
  * write of the slot after our reads (its barriers). The device table is the
  * presenter's own: the render thread's wraps its commands for
- * strip batching (batch.c). The surface follows the window: a new
- * ANativeWindow (the activity's surface made again) gets a new surface and
- * swapchain, none drops them.
+ * strip batching (batch.c). The images follow the window: a new one gets
+ * new images, none drops them.
  */
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/hle.h"
@@ -35,8 +35,7 @@
 #include "hw/xbox/hle/vk/display.h"
 #include "hw/xbox/hle/vk/quirks.h"
 #include "hw/xbox/hle/vk/swapchain.h"
-
-#include <android/native_window.h>
+#include "hw/xbox/hle/vk/wsi.h"
 
 #define T (g_ps.t)
 #define PS_FRAMES 3             /* the presenter's submits in flight */
@@ -47,7 +46,8 @@ enum { P_BILINEAR, P_AREA, P_SGSR, P_FXAA, P_COUNT };
 typedef struct PsFrame {
     VkCommandPool pool;
     VkCommandBuffer cb;
-    VkSemaphore acquired;       /* its swapchain image is ready */
+    VkSemaphore acquired;       /* its window image is ready */
+    bool waits;                 /* its submit waits for acquired */
     VkDescriptorSet set[2];     /* the window pass's, FXAA's */
     uint64_t value;             /* its last submit's on the timeline */
     bool ramp_stale;            /* its share of the ramp buffer is behind */
@@ -71,14 +71,13 @@ static struct {
     PsFrame fr[PS_FRAMES];
     unsigned cur;
     /* the window */
-    struct ANativeWindow *win;
+    struct HleWindow *win;      /* NULL: none open (wsi.h) */
     int64_t lost_ns;            /* its surface was lost then: tried again a while after */
-    VkSurfaceKHR surf;
-    VkSwapchainKHR sc;
-    VkFormat fmt;
     VkExtent2D ext, wsize;      /* the images' (the panel's orientation), the window's */
     float rot[4];               /* the window's clip space into the images' (k_vs) */
-    uint32_t nimg, idx;
+    uint32_t nimg, idx;         /* nimg 0: no images */
+    VkImageLayout layout;       /* a drawn image's, and the queue family it's released to */
+    uint32_t qfam;
     VkImage *img;               /* nimg each */
     VkImageView *view;
     VkSemaphore *drawn;         /* its pass done: what its present waits for */
@@ -488,152 +487,65 @@ static void drop_images(void)
     g_ps.nimg = 0;
 }
 
-/* The window gone, or another: its swapchain and surface go. */
+/* The window gone, or another: its images go. */
 static void drop_window(void)
 {
     g_ps.shown = false;
-    if (g_ps.sc || g_ps.surf) {
+    if (g_ps.win) {
         idle();
     }
     drop_images();
-    if (g_ps.sc) {
-        T.vkDestroySwapchainKHR(g_hvk.dev, g_ps.sc, NULL);
-        g_ps.sc = VK_NULL_HANDLE;
-    }
-    if (g_ps.surf) {
-        vkDestroySurfaceKHR(g_hvk.inst, g_ps.surf, NULL);
-        g_ps.surf = VK_NULL_HANDLE;
+    if (g_ps.win) {
+        hle_wsi_close();
     }
     g_ps.win = NULL;
 }
 
-static bool make_swapchain(uint32_t w, uint32_t h)
+/* Images for the window at w x h, in place of the ones there are. */
+static bool make_images(uint32_t w, uint32_t h)
 {
-    VkSurfaceCapabilitiesKHR caps;
-    VkBool32 ok = VK_FALSE;
-    vkGetPhysicalDeviceSurfaceSupportKHR(g_hvk.phys, g_hvk.qfam, g_ps.surf, &ok);
-    if (!ok || vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g_hvk.phys, g_ps.surf, &caps) != VK_SUCCESS) {
-        hle_log("hakuX-hle-back", "present: the window's surface can't be presented to");
-        return false;
-    }
-    VkSurfaceFormatKHR fmts[32];
-    uint32_t nf = 32;
-    vkGetPhysicalDeviceSurfaceFormatsKHR(g_hvk.phys, g_ps.surf, &nf, fmts);
-    /* plain 8-bit UNORM: the frame's values go out as they are (an sRGB
-     * format would encode them again) */
-    VkSurfaceFormatKHR fmt = nf ? fmts[0] : (VkSurfaceFormatKHR){ VK_FORMAT_R8G8B8A8_UNORM, 0 };
-    for (int pass = 0; pass < 2; pass++) {
-        const VkFormat want = pass ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
-        for (uint32_t i = 0; i < nf; i++) {
-            if (fmts[i].format == want && fmts[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-                fmt = fmts[i];
-                pass = 2;
-                break;
-            }
-        }
-    }
-    /* Android may make more images than asked for (10 for 6 on a Dimensity
-     * 8300), so the arrays are sized from what the swapchain reports. */
-    uint32_t n = MAX(caps.minImageCount, 3u);
-    if (caps.maxImageCount) {
-        n = MIN(n, caps.maxImageCount);
-    }
-    /* Pre-rotated: the images in the panel's own orientation (its transform
-     * now), the picture turned into them as it's drawn. An image in the
-     * window's orientation the compositor turns itself, with the GPU at every
-     * refresh (Odin 3 and RP5 panels are portrait): that composition took GPU
-     * time from the game, and the Odin 3 fell to its 60 Hz mode with it.
-     * Qualcomm's EGL had pre-rotated GL's buffers. */
-    static const VkSurfaceTransformFlagBitsKHR k_turns[4] = {
-        VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR,
-        VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR, VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR };
-    static const float k_rot[4][4] = { { 1, 0, 0, 1 }, { 0, -1, 1, 0 }, { -1, 0, 0, -1 }, { 0, 1, -1, 0 } };
-    unsigned turn = 0;
-    for (unsigned i = 0; i < 4; i++) {
-        if (caps.currentTransform == k_turns[i] && (caps.supportedTransforms & k_turns[i])) {
-            turn = i;
-        }
-    }
-    const VkSurfaceTransformFlagBitsKHR tf = k_turns[turn];
-    g_ps.follows = tf == caps.currentTransform;
-    memcpy(g_ps.rot, k_rot[turn], sizeof(g_ps.rot));
-    g_ps.wsize = (VkExtent2D){ w, h };
-    if (turn & 1) {
-        const uint32_t t = w;   /* a quarter turn: the panel's width is the window's height */
-        w = h;
-        h = t;
-    }
-    w = MIN(MAX(w, caps.minImageExtent.width), caps.maxImageExtent.width);
-    h = MIN(MAX(h, caps.minImageExtent.height), caps.maxImageExtent.height);
-    if (hle_quirk(HLE_QUIRK_SWAP_W32) && (w & ~31u) >= MAX(caps.minImageExtent.width, 32u)) {
-        w &= ~31u;                      /* older PowerVR drivers (quirks.h) */
-    }
-    VkCompositeAlphaFlagBitsKHR ca = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR)
-                                         ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
-                                         : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-    VkSwapchainKHR old = g_ps.sc;
-    if (old) {
+    if (g_ps.nimg) {
         idle();
     }
-    VkSwapchainCreateInfoKHR ci = {
-        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_ps.surf,
-        .minImageCount = n, .imageFormat = fmt.format, .imageColorSpace = fmt.colorSpace,
-        .imageExtent = { w, h }, .imageArrayLayers = 1,
-        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = tf, .compositeAlpha = ca,
-        .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE, .oldSwapchain = old };
-    VkSwapchainKHR sc = VK_NULL_HANDLE;
-    VkResult r = T.vkCreateSwapchainKHR(g_hvk.dev, &ci, NULL, &sc);
     drop_images();
-    if (old) {
-        T.vkDestroySwapchainKHR(g_hvk.dev, old, NULL);
-    }
-    g_ps.sc = sc;
-    if (r != VK_SUCCESS) {
-        g_ps.sc = VK_NULL_HANDLE;
-        hle_log("hakuX-hle-back", "present: vkCreateSwapchainKHR %ux%u: %d", w, h, r);
+    HleWsiImages im;
+    if (!hle_wsi_make(w, h, &im)) {
         return false;
     }
-    uint32_t ni = 0;
-    VkResult ri = T.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &ni, NULL);
-    VkImage *imgs = ri == VK_SUCCESS && ni ? g_new0(VkImage, ni) : NULL;
-    if (imgs) {
-        ri = T.vkGetSwapchainImagesKHR(g_hvk.dev, sc, &ni, imgs);
-    }
-    if (!imgs || ri != VK_SUCCESS) {
-        hle_log("hakuX-hle-back", "present: the swapchain's %u images: %d", ni, ri);
-        g_free(imgs);
-        T.vkDestroySwapchainKHR(g_hvk.dev, sc, NULL);
-        g_ps.sc = VK_NULL_HANDLE;
-        return false;
-    }
-    g_ps.img = imgs;
+    /* by quarter turns clockwise: the window's clip space into the images' */
+    static const float k_rot[4][4] = { { 1, 0, 0, 1 }, { 0, -1, 1, 0 }, { -1, 0, 0, -1 }, { 0, 1, -1, 0 } };
+    memcpy(g_ps.rot, k_rot[im.turn & 3], sizeof(g_ps.rot));
+    g_ps.follows = im.follows;
+    g_ps.wsize = (VkExtent2D){ w, h };
+    g_ps.layout = im.layout;
+    g_ps.qfam = im.qfam;
+    const uint32_t ni = im.n;
+    g_ps.img = im.img;
     g_ps.view = g_new0(VkImageView, ni);
     g_ps.drawn = g_new0(VkSemaphore, ni);
     for (uint32_t i = 0; i < ni; i++) {
         VkImageViewCreateInfo vci = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = g_ps.img[i],
-            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = fmt.format,
+            .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = im.fmt,
             .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
         T.vkCreateImageView(g_hvk.dev, &vci, NULL, &g_ps.view[i]);
         const VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
         T.vkCreateSemaphore(g_hvk.dev, &sci, NULL, &g_ps.drawn[i]);
     }
     g_ps.nimg = ni;
-    g_ps.ext = (VkExtent2D){ w, h };
+    g_ps.ext = im.ext;
     g_ps.stale = false;
-    if (fmt.format != g_ps.pipe_fmt) {
+    if (im.fmt != g_ps.pipe_fmt) {
         for (unsigned i = 0; i < P_FXAA; i++) {
             if (g_ps.pipe[i]) {
                 T.vkDestroyPipeline(g_hvk.dev, g_ps.pipe[i], NULL);
             }
-            g_ps.pipe[i] = pipeline(g_ps.fs[i], fmt.format);
+            g_ps.pipe[i] = pipeline(g_ps.fs[i], im.fmt);
         }
-        g_ps.pipe_fmt = fmt.format;
+        g_ps.pipe_fmt = im.fmt;
     }
-    g_ps.fmt = fmt.format;
     hle_log("hakuX-hle-back", "present: swapchain %ux%u (the window %ux%u, turned %u degrees), %u images, "
-            "format %d", w, h, g_ps.wsize.width, g_ps.wsize.height, turn * 90, ni, fmt.format);
+            "format %d", im.ext.width, im.ext.height, w, h, im.turn * 90, ni, im.fmt);
     return g_ps.pipe[P_BILINEAR] != VK_NULL_HANDLE;
 }
 
@@ -657,11 +569,14 @@ static void lose_window(void)
     drop_window();
 }
 
-bool hle_present_unchanged(struct ANativeWindow *win, uint64_t key)
+bool hle_present_unchanged(struct HleWindow *win, uint64_t key)
 {
-    if (!g_ps.shown || !win || win != g_ps.win || g_ps.stale || !g_ps.sc || key != g_ps.shown_key ||
-        (uint32_t)ANativeWindow_getWidth(win) != g_ps.wsize.width ||
-        (uint32_t)ANativeWindow_getHeight(win) != g_ps.wsize.height || hle_disp_gamma_seq() != g_ps.ramp_gen) {
+    if (!g_ps.shown || !win || win != g_ps.win || g_ps.stale || !g_ps.nimg || key != g_ps.shown_key) {
+        return false;
+    }
+    uint32_t ww, wh;
+    hle_wsi_size(win, &ww, &wh);
+    if (ww != g_ps.wsize.width || wh != g_ps.wsize.height || hle_disp_gamma_seq() != g_ps.ramp_gen) {
         return false;
     }
     uint32_t gen, swap_id;
@@ -672,7 +587,7 @@ bool hle_present_unchanged(struct ANativeWindow *win, uint64_t key)
     return !front || (gen == g_ps.f.gen && swap_id == g_ps.f.swap_id);
 }
 
-bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
+bool hle_present_begin(struct HleWindow *win, uint32_t *w, uint32_t *h)
 {
     if (g_ps.failed || !hle_vk_ready() || hle_vk_lost()) {
         return false;
@@ -682,7 +597,7 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
         if (!g_hvk.caps.swapchain || !init()) {
             g_ps.failed = true;
             hle_log("hakuX-hle-back", "present: %s: nothing shown",
-                    g_hvk.caps.swapchain ? "setup failed" : "no Vulkan swapchain on this device");
+                    g_hvk.caps.swapchain ? "setup failed" : "no way to present on this device");
             return false;
         }
     }
@@ -691,10 +606,7 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
     if (win != g_ps.win && (!win || hle_now_ns() - g_ps.lost_ns > 250000000ll)) {
         drop_window();
         if (win) {
-            VkAndroidSurfaceCreateInfoKHR sci = { .sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR,
-                                                  .window = win };
-            if (vkCreateAndroidSurfaceKHR(g_hvk.inst, &sci, NULL, &g_ps.surf) != VK_SUCCESS) {
-                g_ps.surf = VK_NULL_HANDLE;
+            if (!hle_wsi_open(&g_ps.t, win)) {
                 g_ps.lost_ns = hle_now_ns();
                 hle_log("hakuX-hle-back", "present: no surface for the window");
             } else {
@@ -702,11 +614,12 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
             }
         }
     }
-    if (!g_ps.surf) {
+    if (!g_ps.win) {
         return false;
     }
-    const uint32_t ww = (uint32_t)ANativeWindow_getWidth(win), wh = (uint32_t)ANativeWindow_getHeight(win);
-    if ((!g_ps.sc || g_ps.stale || ww != g_ps.wsize.width || wh != g_ps.wsize.height) && !make_swapchain(ww, wh)) {
+    uint32_t ww, wh;
+    hle_wsi_size(g_ps.win, &ww, &wh);
+    if ((!g_ps.nimg || g_ps.stale || ww != g_ps.wsize.width || wh != g_ps.wsize.height) && !make_images(ww, wh)) {
         return false;
     }
     PsFrame *f = &g_ps.fr[g_ps.cur];
@@ -716,8 +629,7 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
     }
     const int64_t ta0 = hle_now_ns();
     g_wait_ns += ta0 - tw0;
-    VkResult r = T.vkAcquireNextImageKHR(g_hvk.dev, g_ps.sc, 100000000ull, f->acquired, VK_NULL_HANDLE,
-                                         &g_ps.idx);
+    VkResult r = hle_wsi_acquire(100000000ull, f->acquired, &g_ps.idx, &f->waits);
     g_acquire_ns += hle_now_ns() - ta0;
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         g_ps.stale = true;
@@ -729,7 +641,7 @@ bool hle_present_begin(struct ANativeWindow *win, uint32_t *w, uint32_t *h)
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         if (r != VK_TIMEOUT && r != VK_NOT_READY) {
-            hle_vk_check(r, "vkAcquireNextImageKHR");
+            hle_vk_check(r, "acquiring a window image");
         }
         return false;                   /* timed out: the next refresh tries again */
     }
@@ -818,16 +730,18 @@ static bool fxaa_target(uint32_t w, uint32_t h)
     return true;
 }
 
+/* to_qfam: released to that queue family (a drawn window image), or
+ * VK_QUEUE_FAMILY_IGNORED */
 static void barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, VkImageLayout to,
                     VkPipelineStageFlags2 src, VkAccessFlags2 src_access, VkPipelineStageFlags2 dst,
-                    VkAccessFlags2 dst_access)
+                    VkAccessFlags2 dst_access, uint32_t to_qfam)
 {
     VkImageMemoryBarrier2 b = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, .srcStageMask = src,
         .srcAccessMask = src_access, .dstStageMask = dst, .dstAccessMask = dst_access,
         .oldLayout = from, .newLayout = to,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+        .srcQueueFamilyIndex = to_qfam == VK_QUEUE_FAMILY_IGNORED ? VK_QUEUE_FAMILY_IGNORED : g_hvk.qfam,
+        .dstQueueFamilyIndex = to_qfam, .image = img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     VkDependencyInfo di = { .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1,
                             .pImageMemoryBarriers = &b };
     T.vkCmdPipelineBarrier2(cb, &di);
@@ -926,7 +840,8 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
             if (g_ps.fx_serial != g_ps.serial) {
                 barrier(cb, g_ps.fx_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0,
-                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_QUEUE_FAMILY_IGNORED);
                 rendering(cb, g_ps.fx_view, g_ps.f.w, g_ps.f.h, false);
                 static const float whole[12] = { -1.0f, -1.0f, 1.0f, 1.0f, 0, 0, 0, 0, 1.0f, 0, 0, 1.0f };
                 quad(cb, f, 1, g_ps.pipe[P_FXAA], g_ps.f.view, whole, g_ps.f.w, g_ps.f.h);
@@ -934,7 +849,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
                 barrier(cb, g_ps.fx_img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_QUEUE_FAMILY_IGNORED);
                 g_ps.fx_serial = g_ps.serial;
             }
             src = g_ps.fx_view;
@@ -944,7 +859,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
     VkImage dst = g_ps.img[g_ps.idx];
     barrier(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_QUEUE_FAMILY_IGNORED);
     rendering(cb, g_ps.view[g_ps.idx], iw, ih, true);
     if (g_ps.have) {
         /* the frame's pixels per window pixel: over 1 (either axis) averaged
@@ -968,9 +883,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
         log_path(p, fxaa_done, (uint32_t)(vw + 0.5f), (uint32_t)(vh + 0.5f));
     }
     T.vkCmdEndRendering(cb);
-    barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    barrier(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, g_ps.layout,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_NONE, 0);
+            VK_PIPELINE_STAGE_2_NONE, 0, g_ps.qfam);
     T.vkEndCommandBuffer(cb);
 
     /* The present waits for the pass on the GPU: Turnip's hands the
@@ -984,8 +899,9 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
      * made Android's present ask Qualcomm's driver for a fence over it,
      * which waited (3-6 ms a refresh) with the queue's lock held, the render
      * thread's submits waiting on it; Halo 2 lost 2% of its frames to GL's
-     * presenter. The wait is ours there, unlocked. */
-    const bool cpu_wait = hle_quirk(HLE_QUIRK_PRESENT_CPU_WAIT);
+     * presenter. The wait is ours there, unlocked (and where the platform's
+     * present takes no semaphore, hle_wsi_waits). */
+    const bool cpu_wait = hle_quirk(HLE_QUIRK_PRESENT_CPU_WAIT) || !hle_wsi_waits();
     const uint64_t value = g_ps.submitted + 1;
     VkSemaphoreSubmitInfo wait = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = f->acquired,
                                    .stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT };
@@ -995,13 +911,10 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
         { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_ps.drawn[g_ps.idx],
           .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT } };
     VkCommandBufferSubmitInfo cbi = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb };
-    VkSubmitInfo2 si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = 1,
+    VkSubmitInfo2 si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .waitSemaphoreInfoCount = f->waits ? 1 : 0,
                          .pWaitSemaphoreInfos = &wait, .commandBufferInfoCount = 1,
                          .pCommandBufferInfos = &cbi, .signalSemaphoreInfoCount = cpu_wait ? 1 : 2,
                          .pSignalSemaphoreInfos = sig };
-    VkPresentInfoKHR pi = { .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = cpu_wait ? 0 : 1,
-                            .pWaitSemaphores = &g_ps.drawn[g_ps.idx], .swapchainCount = 1,
-                            .pSwapchains = &g_ps.sc, .pImageIndices = &g_ps.idx };
     hle_vk_queue_lock();
     const int64_t ts0 = hle_now_ns();
     VkResult r = T.vkQueueSubmit2(g_hvk.queue, 1, &si, VK_NULL_HANDLE);
@@ -1024,11 +937,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
             wait_value(value);          /* (timed out: presented all the same, or the image stays ours) */
             g_wait_ns += hle_now_ns() - tw0;
         }
-        hle_vk_queue_lock();
-        const int64_t tp0 = hle_now_ns();
-        pr = T.vkQueuePresentKHR(g_hvk.queue, &pi);
-        g_present_ns += hle_now_ns() - tp0;
-        hle_vk_queue_unlock();
+        pr = hle_wsi_present(g_ps.idx, cpu_wait ? VK_NULL_HANDLE : g_ps.drawn[g_ps.idx], &g_present_ns);
     }
     if (pr == VK_SUCCESS || pr == VK_SUBOPTIMAL_KHR) {
         g_ps.shown = true;
@@ -1039,7 +948,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
     } else if (pr == VK_ERROR_SURFACE_LOST_KHR) {
         lose_window();
     } else if (pr == VK_ERROR_DEVICE_LOST) {
-        hle_vk_lose(pr, "vkQueuePresentKHR");
+        hle_vk_lose(pr, "presenting");
     }
     g_ps.cur = (g_ps.cur + 1) % PS_FRAMES;
     static int64_t s_t0;
@@ -1052,7 +961,7 @@ void hle_present_end(float sx, float sy, bool fxaa, int upscale, bool average, u
                 "held it %.1f ms/s, its presents %.1f; it waited %.1f ms/s for its passes (%s), %.1f for images",
                 hle_vk_queue_wait_ns() / 1e6 / s, g_submit_ns / 1e6 / s, g_present_ns / 1e6 / s,
                 g_wait_ns / 1e6 / s,
-                hle_quirk(HLE_QUIRK_PRESENT_CPU_WAIT) ? "each before its present" : "the present waits on the GPU",
+                cpu_wait ? "each before its present" : "the present waits on the GPU",
                 g_acquire_ns / 1e6 / s);
         g_submit_ns = g_present_ns = g_wait_ns = g_acquire_ns = 0;
         s_t0 = now;

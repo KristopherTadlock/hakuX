@@ -664,7 +664,7 @@ EXPORT int SDL_main(int argc, char *argv[])
 
         /* the activity's surface: replaced when it is made again, NULL while
          * it's gone */
-        struct ANativeWindow *nw =
+        struct HleWindow *nw =
             SDL_GetPointerProperty(SDL_GetWindowProperties(win), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
         if (!nc_present_frame(nw)) {
             SDL_Delay(8);               /* nothing to wait for the panel on */

@@ -6,7 +6,6 @@
 #define HW_XBOX_HLE_VK_VKDEV_H
 
 #include <volk.h>
-#include <vulkan/vulkan_android.h>
 
 /* Command buffers in flight (back.c's ring, one recording each): a slot's
  * recording starts once its previous submission has completed, so the
@@ -63,7 +62,8 @@ typedef struct HleCaps {
     bool d24s8;                 /* D24_UNORM_S8_UINT a sampled, filtered depth attachment,
                                    else D32_SFLOAT_S8_UINT (vk/surf.c) */
     bool bda;                   /* bufferDeviceAddress (the guest RAM import asks for it) */
-    bool ahb;                   /* AHB import: guest RAM used in place, else copied */
+    bool ram_import;            /* guest RAM imported (vk/ram_import.h) and used in place, else
+                                   copied; "-ahb" turns it off */
     /* Below Vulkan 1.3 (Mali Valhall on capped or older builds, PowerVR's BXM):
      * 1.3's parts from their extensions where the driver has them, else
      * emulated (vk/compat.c); each true on a 1.3 device */
@@ -88,7 +88,7 @@ typedef struct HleCaps {
                                    lines (Turnip on the Adreno 650 has none) */
     bool cache_control;         /* pipelineCreationCacheControl: a pipeline asked of the
                                    cache only (vk/draw.c, asynchronous builds) */
-    bool swapchain;             /* the Android surface and VK_KHR_swapchain: the window's
+    bool swapchain;             /* what the window's images need (vk/wsi.h): the window's
                                    presenter (vk/swapchain.c) */
     float max_lod_bias;         /* maxSamplerLodBias */
 } HleCaps;
@@ -103,7 +103,6 @@ typedef struct HleVk {
                                  * only the struct tag, no typedef) */
     VkPhysicalDeviceProperties props;
     VkPhysicalDeviceMemoryProperties mem;
-    PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_ahb_props;
     HleCaps caps;
 } HleVk;
 
@@ -135,6 +134,8 @@ void hle_vk_queue_lock(void);
 void hle_vk_queue_unlock(void);
 /* The time its lock was waited for since the last call (statistics). */
 int64_t hle_vk_queue_wait_ns(void);
+/* Whether name is one of the n extensions in e. */
+bool hle_vk_has_ext(const VkExtensionProperties *e, uint32_t n, const char *name);
 int hle_vk_memtype(uint32_t bits, VkMemoryPropertyFlags want,
                    VkMemoryPropertyFlags avoid);
 

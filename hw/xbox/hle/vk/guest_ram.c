@@ -1,13 +1,12 @@
 /*
- * hakuX HLE GPU — guest RAM import (AHB) and upload-arena buffer.
+ * hakuX HLE GPU — guest RAM import (ram_import.h) and upload-arena buffer.
  */
 #include "hw/xbox/hle/base.h"
 
-#include <android/hardware_buffer.h>
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/mem/guestmem.h"
-#include "hw/xbox/hle/uma/uma.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
+#include "hw/xbox/hle/vk/ram_import.h"
 
 HleVkGuestRam g_hram;
 HleVkArena g_harena;
@@ -16,17 +15,15 @@ bool g_hland_coherent;
 
 #define T (g_hvk.t)
 
-static bool import(AHardwareBuffer *ahb, bool bda)
+static bool import(bool bda)
 {
-    VkAndroidHardwareBufferPropertiesANDROID props = {
-        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID };
-    if (!g_hvk.get_ahb_props ||
-        g_hvk.get_ahb_props(g_hvk.dev, ahb, &props) != VK_SUCCESS) {
+    HleRamImport ram;
+    if (!hle_ram_import_begin(&ram)) {
         return false;
     }
     VkExternalMemoryBufferCreateInfo ext = {
         .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
-        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID };
+        .handleTypes = ram.handle };
     VkBufferCreateInfo bci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .pNext = &ext,
         .size = g_hram.size,
@@ -37,30 +34,37 @@ static bool import(AHardwareBuffer *ahb, bool bda)
                  (bda ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
     if (T.vkCreateBuffer(g_hvk.dev, &bci, NULL, &g_hram.buf) != VK_SUCCESS) {
+        hle_ram_import_end(&ram, false);
         return false;
     }
+    if (!ram.size) {
+        VkMemoryRequirements req;
+        T.vkGetBufferMemoryRequirements(g_hvk.dev, g_hram.buf, &req);
+        ram.size = req.size;
+        ram.type_bits &= req.memoryTypeBits;
+    }
     /* cached and coherent where the import allows it: the native core's RAM
-     * is CPU-cached (uma.c hle_uma_ram_fd). The driver doesn't make the GPU
+     * is CPU-cached (uma.h hle_uma_ram_fd). The driver doesn't make the GPU
      * snoop an imported buffer through this type: the barrier cleans the
      * CPU's lines over what the GPU uses in place (mem/barrier.c) */
-    int mt = hle_vk_memtype(props.memoryTypeBits,
+    int mt = hle_vk_memtype(ram.type_bits,
                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
     if (mt < 0) {
-        mt = hle_vk_memtype(props.memoryTypeBits, 0, 0);
+        mt = hle_vk_memtype(ram.type_bits, 0, 0);
     }
     VkMemoryDedicatedAllocateInfo ded = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = g_hram.buf };
-    VkImportAndroidHardwareBufferInfoANDROID imp = {
-        .sType = VK_STRUCTURE_TYPE_IMPORT_ANDROID_HARDWARE_BUFFER_INFO_ANDROID,
-        .pNext = &ded, .buffer = ahb };
+    ram.info->pNext = (VkBaseOutStructure *)&ded;
     VkMemoryAllocateFlagsInfo fl = {
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = &imp,
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = ram.info,
         .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT };
     VkMemoryAllocateInfo mai = {
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .pNext = bda ? (const void *)&fl : (const void *)&imp,
-        .allocationSize = props.allocationSize, .memoryTypeIndex = (uint32_t)mt };
-    if (mt < 0 || T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &g_hram.mem) != VK_SUCCESS) {
+        .pNext = bda ? (const void *)&fl : (const void *)ram.info,
+        .allocationSize = ram.size, .memoryTypeIndex = (uint32_t)mt };
+    const bool ok = mt >= 0 && T.vkAllocateMemory(g_hvk.dev, &mai, NULL, &g_hram.mem) == VK_SUCCESS;
+    hle_ram_import_end(&ram, ok);
+    if (!ok) {
         T.vkDestroyBuffer(g_hvk.dev, g_hram.buf, NULL);
         g_hram.buf = VK_NULL_HANDLE;
         return false;
@@ -73,18 +77,18 @@ static bool import(AHardwareBuffer *ahb, bool bda)
     }
     hle_log("hakuX-hle-back", "guest RAM imported zero-copy: %llu MiB memtype %d "
             "flags 0x%x (of types 0x%x) bda=%s", (unsigned long long)(g_hram.size >> 20), mt,
-            g_hvk.mem.memoryTypes[mt].propertyFlags, props.memoryTypeBits, bda ? "yes" : "no");
+            g_hvk.mem.memoryTypes[mt].propertyFlags, ram.type_bits, bda ? "yes" : "no");
     return true;
 }
 
 int hle_vk_guest_ram_init(void)
 {
-    AHardwareBuffer *ahb = hle_uma_ahb();
+    const bool have = hle_ram_import_have();
     g_hram.size = hle_ram_size();
-    g_hram.zero_copy = ahb && ((g_hvk.caps.bda && import(ahb, true)) || import(ahb, false));
+    g_hram.zero_copy = have && ((g_hvk.caps.bda && import(true)) || import(false));
     if (!g_hram.zero_copy) {
         hle_log("hakuX-hle-back", "guest RAM not imported (%s): copy fallback",
-                ahb ? "import failed" : "RAM is not an AHB");
+                have ? "import failed" : "RAM is a memfd");
     }
     return 0;
 }
