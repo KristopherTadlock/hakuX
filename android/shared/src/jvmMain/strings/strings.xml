@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Linux's texts: those that read differently from Android's
+     (androidMain/res/values/strings.xml), then those only Linux has. -->
+<resources>
+  <string name="setup_disc_body">Pick your games folder. hakuX will scan it for playable images.</string>
+  <string name="insignia_connection">The console reaches the Internet through this device\'s connection, and Insignia\'s DNS server sends its Xbox Live traffic to Insignia.</string>
+  <string name="settings_theme_system">Default (dark)</string>
+  <string name="settings_language_auto">Auto: this device\'s (%1$s)</string>
+  <string name="settings_clock_phone">This device\'s time</string>
+  <string name="settings_games_folder_add_desc">The library lists the games in every folder here. Choose a folder to change it.</string>
+
+  <string name="settings_games_folder_provided">%1$s. Given by the system.</string>
+
+  <!-- Android has these itself (android.R.string.ok, cancel). -->
+  <string name="common_ok">OK</string>
+  <string name="common_cancel">Cancel</string>
+
+  <!-- The file browser (ui/platform/FileBrowser.kt). -->
+  <string name="browse_folder">Choose a folder</string>
+  <string name="browse_file">Choose a file</string>
+  <string name="browse_save">Save %1$s in</string>
+  <string name="browse_places">Places</string>
+  <string name="browse_root">The whole system</string>
+  <string name="browse_up">Up one folder</string>
+  <string name="browse_use">Use this folder</string>
+  <string name="browse_save_here">Save here</string>
+  <string name="browse_empty">Nothing to choose here</string>
+  <string name="browse_unreadable">This folder can\'t be read</string>
+  <string name="browse_replace_title">Replace the file?</string>
+  <string name="browse_replace">%1$s is here already. Saving replaces it.</string>
+  <string name="browse_replace_go">Replace</string>
+
+  <!-- The clock's date and time (ui/platform/ClockDialog.kt). -->
+  <string name="clock_title">The console\'s date and time</string>
+  <string name="clock_year">Year</string>
+  <string name="clock_month">Month</string>
+  <string name="clock_day">Day</string>
+  <string name="clock_hour">Hour</string>
+  <string name="clock_minute">Minute</string>
+  <string name="clock_set">Set</string>
+  <string name="clock_less">Less</string>
+  <string name="clock_more">More</string>
+
+  <!-- Starting a game (run/PrepareRun.kt), and links (no browser here). -->
+  <string name="run_failed_title">The game couldn\'t be started</string>
+  <string name="link_title">Open this address in a browser</string>
+</resources>

@@ -13,4 +13,7 @@ dependencyResolutionManagement {
   }
 }
 rootProject.name = "hakuX"
-include(":app")
+// -Phakux.linux=true: the Linux app's build, on a machine with no Android SDK.
+if (providers.gradleProperty("hakux.linux").orNull != "true") include(":app")
+// The screens, view models and data the Android app and the Linux one share.
+include(":shared")

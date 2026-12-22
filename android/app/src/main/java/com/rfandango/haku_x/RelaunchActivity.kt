@@ -16,6 +16,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.ImageView
 import com.rfandango.haku_x.ui.theme.AppTheme
+import com.rfandango.haku_x.ui.theme.isDark
 import java.io.File
 
 /**

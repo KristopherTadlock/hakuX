@@ -15,16 +15,19 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.SideEffect
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.Game
-import com.rfandango.haku_x.data.PreviousVersion
 import com.rfandango.haku_x.data.SaveStateStore
-import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.hdd.Dashboard
-import com.rfandango.haku_x.data.hdd.HddStore
 import com.rfandango.haku_x.input.InputCapture
-import com.rfandango.haku_x.ui.HakuXApp
+import com.rfandango.haku_x.input.dispatch
+import com.rfandango.haku_x.platform.platform
+import com.rfandango.haku_x.ui.AndroidScreens
+import com.rfandango.haku_x.ui.AppStart
+import com.rfandango.haku_x.ui.HakuXHost
+import com.rfandango.haku_x.ui.HakuXRoot
 import com.rfandango.haku_x.ui.theme.AppTheme
 import com.rfandango.haku_x.ui.theme.HakuXTheme
 import com.rfandango.haku_x.ui.theme.appInDarkTheme
+import com.rfandango.haku_x.ui.theme.isDark
 import java.io.File
 
 /**
@@ -35,26 +38,12 @@ import java.io.File
 class LauncherActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val prefs = AppPrefs(this)
-
-    val usableFolders = prefs.gamesFolders.filter { Storage.hasReadPermission(this, it) }
-    val folderReady = usableFolders.isNotEmpty()
-    val lastGame = prefs.lastGameUri
-    val lastGameUsable = prefs.lastGamePath?.let { File(it).isFile } == true ||
-      (lastGame != null && (Storage.hasReadPermission(this, lastGame) || folderReady))
-    prefs.dropStale(lastGameUsable, usableFolders)
-    Thread { HddStore(this).deleteLeftovers() }.start()
-    // the first start after the update from the xemu-based release: its data comes over first
-    val needsMigration = !prefs.previousMigrated && PreviousVersion(this).find() != null
-
-    if (folderReady && launchExternal()) {
+    val start = AppStart(platform)
+    if (start.folderReady && launchExternal()) {
       return
     }
 
-    // Insignia's setup started the Setup Assistant or the dashboard, now closed: it opens again
-    val openInsignia = prefs.insigniaWizardResume.also { if (it) prefs.insigniaWizardResume = false }
-
-    AppTheme.load(this)
+    AppTheme.load(platform)
     var windowDark = AppTheme.isDark(this)
     windowTheme(windowDark)
     setContent {
@@ -66,41 +55,47 @@ class LauncherActivity : ComponentActivity() {
         }
       }
       HakuXTheme(dark) {
-        HakuXApp(
-          needsMigration = needsMigration,
-          needsSetup = !folderReady,
-          onLaunchGame = { game: Game ->
-            Log.i(TAG, "launch: path=${game.relativePath} uri=${game.uri} size=${game.sizeBytes}")
-            Storage.persistPermission(this, game.uri)
-            startCore(game.uri, game.relativePath, game.title, launchedExternally = false)
-          },
-          onLaunchState = { game: Game, store: SaveStateStore, slot: Int ->
-            Log.i(TAG, "launch: path=${game.relativePath} into savestate slot $slot")
-            Storage.persistPermission(this, game.uri)
-            /* the state's frame on screen while the core starts (NativeCoreActivity holds it) */
-            val held = RelaunchActivity.heldFrame(this)
-            runCatching { store.thumb(slot).copyTo(held, overwrite = true) }.onFailure { held.delete() }
-            startCore(game.uri, game.relativePath, game.title, launchedExternally = false,
-                      state = store.state(slot).absolutePath)
-          },
-          onLaunchDashboard = {
-            Log.i(TAG, "launch: the dashboard")
-            /* not remembered as the last game: no disc */
-            startActivity(Intent(this, NativeCoreActivity::class.java)
-              .putExtra(NativeCoreActivity.EXTRA_DVD_URI, Dashboard.URI))
-            finish()
-          },
-          onLaunchSetup = { uri: Uri ->
-            Log.i(TAG, "launch: $uri (Insignia's setup)")
-            /* not a library game: not remembered as the last one */
-            startActivity(Intent(this, NativeCoreActivity::class.java)
-              .putExtra(NativeCoreActivity.EXTRA_DVD_URI, uri.toString()))
-            finish()
-          },
-          openInsignia = openInsignia,
-        )
+        HakuXRoot(platform, host, start)
       }
     }
+  }
+
+  /** The screens' games and the dashboard: each in the core's activity, and this one closes. */
+  private val host = object : HakuXHost {
+    override fun launchGame(game: Game) {
+      Log.i(TAG, "launch: path=${game.relativePath} uri=${game.uri} size=${game.sizeBytes}")
+      platform.storage.persistPermission(game.uri)
+      startCore(game.uri, game.relativePath, game.title, launchedExternally = false)
+    }
+
+    override fun launchState(game: Game, states: SaveStateStore, slot: Int) {
+      Log.i(TAG, "launch: path=${game.relativePath} into savestate slot $slot")
+      platform.storage.persistPermission(game.uri)
+      /* the state's frame on screen while the core starts (NativeCoreActivity holds it) */
+      val held = RelaunchActivity.heldFrame(this@LauncherActivity)
+      runCatching { states.thumb(slot).copyTo(held, overwrite = true) }.onFailure { held.delete() }
+      startCore(game.uri, game.relativePath, game.title, launchedExternally = false,
+                state = states.state(slot).absolutePath)
+    }
+
+    override fun launchDashboard() {
+      Log.i(TAG, "launch: the dashboard")
+      startOnce(Dashboard.URI)
+    }
+
+    override fun launchSetup(disc: String) {
+      Log.i(TAG, "launch: $disc (Insignia's setup)")
+      startOnce(disc)
+    }
+
+    /** Not remembered as the last game: no disc, or no library game. */
+    private fun startOnce(uri: String) {
+      startActivity(Intent(this@LauncherActivity, NativeCoreActivity::class.java)
+        .putExtra(NativeCoreActivity.EXTRA_DVD_URI, uri))
+      finish()
+    }
+
+    override val extras = AndroidScreens(applicationContext)
   }
 
   /** The system bars' icons and the window behind Compose, light or dark as the app's theme is. */
@@ -112,15 +107,15 @@ class LauncherActivity : ComponentActivity() {
 
   /** The core runs in its own process; this one is done until the next launch. */
   private fun startCore(
-    uri: Uri,
+    uri: String,
     relativePath: String?,
     title: String?,
     launchedExternally: Boolean,
     state: String? = null,
   ) {
-    AppPrefs(this).rememberLaunch(uri, relativePath, title)
+    AppPrefs(platform).rememberLaunch(uri, relativePath, title)
     startActivity(Intent(this, NativeCoreActivity::class.java).apply {
-      putExtra(NativeCoreActivity.EXTRA_DVD_URI, uri.toString())
+      putExtra(NativeCoreActivity.EXTRA_DVD_URI, uri)
       putExtra(EXTRA_LAUNCHED_EXTERNALLY, launchedExternally)
       if (state != null) putExtra(NativeCoreActivity.EXTRA_LOADSTATE, state)
       /* a frontend's: the game alone in the app's task (a library left in it
@@ -134,7 +129,7 @@ class LauncherActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    if (AppPrefs(this).gamesFolders.any { Storage.hasReadPermission(this, it) }) {
+    if (AppPrefs(platform).gamesFolders.any(platform.storage::hasReadPermission)) {
       launchExternal()
     }
   }
@@ -142,16 +137,16 @@ class LauncherActivity : ComponentActivity() {
   /** The game a frontend asked for, straight to the core; false: none asked. */
   private fun launchExternal(): Boolean {
     val external = externalGame() ?: return false
-    Storage.persistPermission(this, external, write = false)
+    platform.storage.persistPermission(external, write = false)
     startCore(external, null, null, launchedExternally = true)
     return true
   }
 
-  private fun externalGame(): Uri? {
-    intent?.data?.let { return it }
+  private fun externalGame(): String? {
+    intent?.data?.let { return it.toString() }
     val path = intent?.getStringExtra("rom_path") ?: return null
     val file = File(path)
-    return if (file.isFile) Uri.fromFile(file) else null
+    return if (file.isFile) Uri.fromFile(file).toString() else null
   }
 
   /* Controllers' events to the controller settings first (InputCapture). */

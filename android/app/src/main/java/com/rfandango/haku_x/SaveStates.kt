@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import com.rfandango.haku_x.data.SaveStateStore
+import com.rfandango.haku_x.platform.platform
 import java.text.DateFormat
 import java.util.Date
 
@@ -37,7 +38,7 @@ class SaveStates(
   /** The frame on screen (null: none could be copied). */
   private val captureFrame: ((Bitmap?) -> Unit) -> Unit,
 ) {
-  private val store = SaveStateStore(activity, gameKey, discUri)
+  private val store = SaveStateStore(activity.platform, gameKey, discUri)
 
   fun state(slot: Int) = store.state(slot)
 

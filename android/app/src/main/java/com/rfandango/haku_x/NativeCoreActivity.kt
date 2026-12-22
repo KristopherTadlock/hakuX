@@ -18,7 +18,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.util.TypedValue
-import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
@@ -33,24 +32,22 @@ import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import androidx.documentfile.provider.DocumentFile
 import com.rfandango.haku_x.data.AppPrefs
-import com.rfandango.haku_x.data.CheatInfo
 import com.rfandango.haku_x.data.Controllers
-import com.rfandango.haku_x.data.GameOverrides
 import com.rfandango.haku_x.data.Logs
-import com.rfandango.haku_x.data.ModCatalog
 import com.rfandango.haku_x.data.ModChoices
-import com.rfandango.haku_x.data.ModRun
 import com.rfandango.haku_x.data.Network
 import com.rfandango.haku_x.data.PlayerSlot
-import com.rfandango.haku_x.data.RunSettings
 import com.rfandango.haku_x.data.SaveStateStore
-import com.rfandango.haku_x.data.XboxDisc
 import com.rfandango.haku_x.data.hdd.Dashboard
 import com.rfandango.haku_x.input.PadRouter
 import com.rfandango.haku_x.overlay.OverlayEditorBar
+import com.rfandango.haku_x.platform.AndroidPads
+import com.rfandango.haku_x.platform.PadDevice
+import com.rfandango.haku_x.platform.platform
+import com.rfandango.haku_x.run.GameRun
 import com.rfandango.haku_x.ui.theme.AppTheme
+import com.rfandango.haku_x.ui.theme.isDark
 import java.io.File
-import java.util.TimeZone
 import org.libsdl.app.SDLActivity
 
 /**
@@ -187,7 +184,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
 
   /** The core gives the console a new identity as it next loads the EEPROM (native/kernel/ex.c eeprom_renew). */
   private fun renewIdentity() {
-    val marker = File(hddDir(), "eeprom.renew")
+    val marker = File(GameRun.hddDir(platform), "eeprom.renew")
     if (runCatching { marker.writeText("") }.isFailure) {
       Toast.makeText(this, R.string.network_twin_failed, Toast.LENGTH_LONG).show()
       return
@@ -196,9 +193,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     restartGame()
   }
 
-  /** The emulated hard disk's folder (the core's <hdd>). */
-  private fun hddDir() = File(filesDir, "native/hdd")
-
   /** The game from its start again, in a new core process (RelaunchActivity, no frame held). */
   private fun restartGame() {
     if (relaunchStarted) return
@@ -206,7 +200,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     RelaunchActivity.heldFrame(this).delete()
     startActivity(
       Intent(this, RelaunchActivity::class.java)
-        .putExtra(EXTRA_DVD_URI, discUri?.toString() ?: intent.getStringExtra(EXTRA_DVD_URI))
+        .putExtra(EXTRA_DVD_URI, discUri ?: intent.getStringExtra(EXTRA_DVD_URI))
         .putExtra(EXTRA_RESTART, true)
         .putExtra(
           LauncherActivity.EXTRA_LAUNCHED_EXTERNALLY,
@@ -222,76 +216,17 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
 
   override fun getLibraries(): Array<String> = arrayOf("SDL3", "hakuxcore")
 
+  /** The core's arguments, as on Linux (run/GameRun), and Android's own. */
   override fun getArguments(): Array<String> {
-    val args = mutableListOf(discArg, hddDir().absolutePath)
-    /* the dashboard: C:\xboxdash.xbe with no disc (discArg "none") */
-    if (dashboard) args += "dash"
-    val state = intent.getStringExtra(EXTRA_LOADSTATE)
-    if (state != null) {
-      args += "loadstate=$state"
-    } else if (intent.getBooleanExtra(EXTRA_RELAUNCH, false)) {
-      args += "relaunch"
-    }
-    runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()?.let {
-      args += "version=$it"
-    }
-    /* The app's settings, under this game's overrides. */
-    val settings = RunSettings(AppPrefs(this), gameOverrides())
-    /* Every frame presented at once, no vblank wait: on by default. */
-    if (settings.uncapped) {
-      args += "uncap"
-    }
-    /* The HLE GPU's render scale, 1-4x the title's resolution. */
-    args += "scale=${settings.renderScale}"
-    /* The picture's shape: auto (the game's), 4:3, 16:9 or stretch. */
-    args += "aspect=${settings.aspectRatio}"
-    /* Anti-aliasing: FXAA over each frame, and how a picture smaller than
-     * the screen is scaled up (a larger one is averaged down). */
-    args += "fxaa=${if (settings.fxaa) 1 else 0}"
-    args += "upscale=${settings.upscaleFilter}"
-    /* The console's video settings (widescreen, 480p/720p/1080i, the cable)
-     * and its language. */
-    args += "video=%x".format(settings.videoFlags())
-    args += "avpack=${settings.avPack}"
-    args += "lang=${settings.xboxLanguage()}"
-    /* The console's clock (the phone's time, or as set in the settings) and
-     * the phone's time zone. */
-    AppPrefs(this).clockOffset?.let { args += "clock=$it" }
-    args += "tz=${TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000}"
-    /* Shaders compiled off the render thread (draws needing one skipped
-     * meanwhile), and the ones cached built before the game starts. */
-    args += "asyncpipe=${if (settings.asyncShaders) 1 else 0}"
-    args += "prebuild=${if (settings.prebuildShaders) 1 else 0}"
-    /* Reads take a quarter of the console's drives' time, their thread
-     * waiting (the game's other threads run meanwhile, as on the console). */
-    args += "devtime=${if (settings.consoleTiming) 1 else 0}"
-    /* The console's network (native/net): system link with the consoles on
-     * this network (their broadcasts reach it under the multicast lock), or
-     * through an XLink Kai engine; the Internet through NAT, Insignia's DNS
-     * server given by DHCP (Xbox Live); off, no cable. */
-    val prefs = AppPrefs(this)
-    when (prefs.networkMode) {
-      AppPrefs.NET_LAN -> {
-        args += "net=lan"
-        Network.broadcastAddress(this)?.let { args += "lanbcast=$it" }
-        prefs.lanPeers.replace(" ", "").takeIf { it.isNotEmpty() }?.let { args += "lanpeers=$it" }
-      }
-      AppPrefs.NET_KAI -> prefs.kaiEngine.trim().takeIf { it.isNotEmpty() }?.let {
-        args += "net=kai"
-        args += "kai=$it"
-      }
-      AppPrefs.NET_INSIGNIA -> {
-        args += "net=nat"
-        args += "dns=${prefs.insigniaDns.trim().ifEmpty { AppPrefs.INSIGNIA_DNS }}"
-      }
-    }
-    /* The game's mods (their files and XBE patches) and cheats (mods/):
-     * the manifest the core reads as the disc opens. */
-    modsArg()?.let { args += it }
     /* The players with a controller plugged in at boot: player 1 and those a
      * connected controller plays as (later ones: syncPads). */
-    plugged = Controllers.load(this).padMask(Controllers.connected())
-    args += "pads=%x".format(plugged)
+    plugged = Controllers.load(platform).padMask(platform.pads.connected())
+    val args = gameRun.arguments(
+      discArg,
+      loadState = intent.getStringExtra(EXTRA_LOADSTATE),
+      relaunch = intent.getBooleanExtra(EXTRA_RELAUNCH, false),
+      pads = plugged,
+    ).toMutableList()
     /* The custom Vulkan driver installed in the settings (Turnip), loaded
      * by the core through adrenotools; none: the system driver. */
     GpuDriverHelper.init(this)
@@ -314,7 +249,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       else -> "started"
     })
     super.onCreate(savedInstanceState)
-    if (AppPrefs(this).networkMode == AppPrefs.NET_LAN) {
+    if (AppPrefs(platform).networkMode == AppPrefs.NET_LAN) {
       multicastLock = Network.multicastLock(this)
     }
     setupOnScreenController()
@@ -370,8 +305,8 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   private val saveStates by lazy {
     SaveStates(
       this,
-      gameKey(),
-      discUri?.toString() ?: intent.getStringExtra(EXTRA_DVD_URI),
+      gameRun.key,
+      discUri ?: intent.getStringExtra(EXTRA_DVD_URI),
       ::showMenuDialog,
       ::captureFrame,
     )
@@ -413,7 +348,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     if (relaunchStarted) return
     relaunchStarted = true
     Log.i(TAG, "savestate: starting the core again into $path")
-    val uri = discUri?.toString() ?: intent.getStringExtra(EXTRA_DVD_URI)
+    val uri = discUri ?: intent.getStringExtra(EXTRA_DVD_URI)
     startActivity(
       Intent(this, RelaunchActivity::class.java)
         .putExtra(EXTRA_DVD_URI, uri)
@@ -435,9 +370,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     activityPaused = false
     syncPause() /* where it stopped (onPause), unless the menu is open */
     hideSystemBars()
-    val prefs = getSharedPreferences("x1box_prefs", Context.MODE_PRIVATE)
-    fpsOn = prefs.getBoolean("show_fps", true)
-    hitchesOn = BuildConfig.DEBUG && prefs.getBoolean(PREF_SHOW_HITCHES, true)
+    val prefs = AppPrefs(platform)
+    fpsOn = prefs.showFps
+    hitchesOn = BuildConfig.DEBUG && prefs.showHitches
     fpsView?.visibility = if (fpsOn) View.VISIBLE else View.GONE
     if (!hitchesOn) hitchView?.visibility = View.GONE
     fpsHandler.removeCallbacks(fpsRunnable)
@@ -615,29 +550,13 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     hitchView = hitch
   }
 
-  /** The run's cheats in the manifest's order (nativeSetCheat's index), and the game's key; empty: none. */
-  @Volatile private var runCheats: List<CheatInfo> = emptyList()
-  @Volatile private var runKey = ""
-
-  /** "mods=<manifest>" when the disc's title has mods or cheats (SDL's thread: may extract a mod's files). */
-  private fun modsArg(): String? {
-    if (discUri == null) return null
-    val key = gameKey()
-    if (!ModCatalog.has(this, key)) return null
-    return runCatching { ModRun.write(this, key) }
-      .onFailure { Log.e(TAG, "mods: ${it.message}") }
-      .getOrNull()
-      ?.let { (file, cheats) ->
-        runKey = key
-        runCheats = cheats
-        "mods=${file.absolutePath}"
-      }
-  }
+  /** What runs: the disc, the game's key, the arguments, the cheats in them (nativeSetCheat's index). */
+  private lateinit var gameRun: GameRun
 
   /** The menu's Cheats: each on or off at once (from the next vblank), and so kept for the game. */
   private fun showCheats() {
-    val cheats = runCheats
-    val choices = ModChoices(this, runKey)
+    val cheats = gameRun.cheats
+    val choices = ModChoices(platform, gameRun.key)
     val checked = BooleanArray(cheats.size) { choices.cheat(cheats[it].name) }
     showMenuDialog(
       AlertDialog.Builder(this)
@@ -650,45 +569,20 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     )
   }
 
-  /** The game's content URI, opened in this process; the core reads it by descriptor. */
-  /** The running game's overrides: by its disc's title ID and version, else its path. */
-  private fun gameOverrides(): GameOverrides? = discUri?.let { GameOverrides(this, gameKey()) }
-
-  /**
-   * The game's key for its per-game settings and its savestates (the library's
-   * too): the disc opened and its XBE read once (it was three times before boot).
-   */
-  private fun gameKey(): String {
-    if (dashboard) return GameOverrides.gameKey(DASHBOARD_TITLE_ID, 0L, null)
-    gameKeyMemo?.let { (uri, key) -> if (uri == discUri) return key }
-    val (titleId, version) = discUri?.let { uri -> XboxDisc.open(this, uri) { it.titleId to it.version } } ?: (0L to 0L)
-    val path = getSharedPreferences(AppPrefs.NAME, Context.MODE_PRIVATE).getString("current_game_relative_path", null)
-    val key = GameOverrides.gameKey(titleId, version, path)
-    gameKeyMemo = discUri to key
-    return key
-  }
-
-  private var gameKeyMemo: Pair<Uri?, String>? = null
-
-  private var discUri: Uri? = null
-
-  /** The dashboard runs (EXTRA_DVD_URI Dashboard.URI, kept by every relaunch): no disc. */
-  private var dashboard = false
+  /** The game's content URI; null: none (the dashboard: EXTRA_DVD_URI Dashboard.URI, kept by every relaunch). */
+  private val discUri get() = gameRun.disc
 
   /** The disc image's name without its extension (the game's log is named by it). */
   private fun gameName(): String =
-    if (dashboard) "Dashboard"
-    else discUri?.let { DocumentFile.fromSingleUri(this, it)?.name }
+    if (gameRun.dashboard) "Dashboard"
+    else discUri?.let { DocumentFile.fromSingleUri(this, Uri.parse(it))?.name }
       ?.replace(Regex("(\\.xiso)?\\.iso$", RegexOption.IGNORE_CASE), "") ?: "game"
 
+  /** What to run (gameRun); the disc's as the core's argument. */
   private fun openDisc(): String {
-    val uri = intent.getStringExtra(EXTRA_DVD_URI)
-      ?: getSharedPreferences("x1box_prefs", Context.MODE_PRIVATE).getString("dvdUri", null)
-    if (uri == Dashboard.URI) {
-      dashboard = true
-      return "none"
-    }
-    discUri = uri?.takeIf { it.isNotBlank() }?.let(Uri::parse)
+    val uri = intent.getStringExtra(EXTRA_DVD_URI) ?: AppPrefs(platform).lastGameUri
+    gameRun = GameRun(platform, uri?.takeIf { it.isNotBlank() && it != Dashboard.URI }, dashboard = uri == Dashboard.URI)
+    if (gameRun.dashboard) return "none"
     if (uri.isNullOrBlank()) {
       Log.e(TAG, "no game to run")
       return ""
@@ -728,7 +622,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     onScreenController?.jewelHidden = hasPad && !shown
   }
 
-  private fun hasGamepad() = Controllers.connected().isNotEmpty()
+  private fun hasGamepad() = platform.pads.connected().isNotEmpty()
 
   /** The physical controllers to their players (null: the legacy SDL input). */
   private var router: PadRouter? = null
@@ -765,7 +659,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
       items += getString(R.string.overlay_menu_save_state) to { saveStates.showSlots(save = true) }
       items += getString(R.string.overlay_menu_load_state) to { saveStates.showSlots(save = false) }
     }
-    if (runCheats.isNotEmpty()) {
+    if (gameRun.cheats.isNotEmpty()) {
       items += getString(R.string.overlay_menu_cheats) to ::showCheats
     }
     val exit = if (launchedExternally) R.string.overlay_menu_exit_frontend else R.string.overlay_menu_exit
@@ -802,12 +696,12 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    */
   private fun showPlayers() {
     val r = router ?: return
-    val config = Controllers.load(this)
-    val devices = Controllers.connected()
+    val config = Controllers.load(platform)
+    val devices = platform.pads.connected()
     val byId = devices.associateBy { it.id }
     val names = (0 until Controllers.PLAYERS).map { p ->
       val s = config.slots[p]
-      val dev = r.assignment.entries.firstOrNull { it.value == p }?.let { byId[it.key]?.name }
+      val dev = r.assignment.entries.firstOrNull { it.value == p }?.let { byId[it.key]?.name?.ifEmpty { null } }
       val what = when (s.mode) {
         PlayerSlot.OFF -> getString(R.string.controllers_off)
         PlayerSlot.DEVICE -> dev ?: getString(R.string.controllers_not_connected, s.name)
@@ -823,9 +717,9 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     )
   }
 
-  private fun pickController(player: Int, config: Controllers.Config, devices: List<InputDevice>) {
+  private fun pickController(player: Int, config: Controllers.Config, devices: List<PadDevice>) {
     val options = mutableListOf(PlayerSlot() to getString(R.string.controllers_auto))
-    for (d in devices) options += PlayerSlot(PlayerSlot.DEVICE, Controllers.unitKey(d), d.name ?: "") to (d.name ?: "?")
+    for (d in devices) options += PlayerSlot(PlayerSlot.DEVICE, d.unitKey, d.name) to d.name.ifEmpty { "?" }
     if (player > 0) options += PlayerSlot(PlayerSlot.OFF) to getString(R.string.controllers_off)
     showMenuDialog(AlertDialog.Builder(this)
       .setTitle(getString(R.string.controllers_player, player + 1))
@@ -840,7 +734,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
           }
         }
         val next = config.copy(slots = slots)
-        Controllers.save(this, next)
+        Controllers.save(platform, next)
         router?.reload()
         syncPads()
       }
@@ -928,7 +822,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
   private fun startRelaunch() {
     if (relaunchStarted) return
     relaunchStarted = true
-    val uri = discUri?.toString() ?: intent.getStringExtra(EXTRA_DVD_URI)
+    val uri = discUri ?: intent.getStringExtra(EXTRA_DVD_URI)
     startActivity(
       Intent(this, RelaunchActivity::class.java)
         .putExtra(EXTRA_DVD_URI, uri)
@@ -1020,7 +914,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
    * manualBackButton called Activity.onBackPressed past ours, closing the game.
    * It opens the menu here first. A controller's back key its mapping binds
    * stays the game's (the Xbox Back button of a controller whose select sends
-   * it: Controllers.defaults).
+   * it: AndroidPads.defaults).
    */
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     if (event.keyCode == KeyEvent.KEYCODE_BACK && router?.bindsKey(event) != true) {
@@ -1035,7 +929,7 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     if (editorBar == null && router?.onKey(event) == true) {
       return true
     }
-    if (event.keyCode == KeyEvent.KEYCODE_BUTTON_MODE && Controllers.isGameController(event.device)) {
+    if (event.keyCode == KeyEvent.KEYCODE_BUTTON_MODE && AndroidPads.isGameController(event.device)) {
       if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
         showMenu()
       }
@@ -1130,8 +1024,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     const val EXTRA_LOADSTATE = "loadstate"
     /** RelaunchActivity: the game started again from the start (no launch data, no savestate). */
     const val EXTRA_RESTART = "restart"
-    /** The dashboard's title ID (xboxdash.xbe's certificate): its settings and savestates' key. */
-    private const val DASHBOARD_TITLE_ID = 0xFFFE0000L
 
     /* native/dev/usb.h NC_PAD_* */
     private const val PAD_UP = 0x01
@@ -1153,18 +1045,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /** The held frame after a relaunch: checked this often, kept at most this long. */
     private const val HELD_POLL_MS = 30L
     private const val HELD_MAX_MS = 20000L
-    const val PREF_UNCAP = "uncap_fps"
-    const val PREF_ASYNC_SHADERS = "async_shaders"
-    const val PREF_PREBUILD_SHADERS = "prebuild_shaders"
-    const val PREF_SHOW_HITCHES = "show_hitches"
-    const val PREF_SCALE = "render_scale"
-    const val DEFAULT_SCALE = 1
-    const val PREF_ASPECT = "aspect_ratio"
-    const val ASPECT_AUTO = "auto"
-    const val PREF_FXAA = "fxaa"
-    const val PREF_UPSCALE = "upscale_filter"
-    const val UPSCALE_BILINEAR = "bilinear"
-    const val UPSCALE_SGSR = "sgsr"
 
     /** fps, average frame time (ms), last frame time (ms), 1 if push-buffer decoding renders. */
     @JvmStatic
