@@ -11,6 +11,10 @@ if(NOT ANDROID)
   )
   target_link_libraries(hakux-game PRIVATE hakux_native hakux_hle SDL3::SDL3)
   target_link_options(hakux-game PRIVATE -Wl,--gc-sections)
+  # The release brings its libSDL3 beside the program, and no C++ library: the
+  # image's may be older.
+  target_link_options(hakux-game PRIVATE -static-libstdc++ -static-libgcc)
+  set_target_properties(hakux-game PROPERTIES INSTALL_RPATH "$ORIGIN")
   target_compile_options(hakux-game PRIVATE -Wall -Wno-unused-parameter)
   install(TARGETS hakux-game RUNTIME DESTINATION lib)
   return()

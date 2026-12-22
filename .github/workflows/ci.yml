@@ -53,10 +53,54 @@ jobs:
           readelf -d build/linux/hakux-game | grep NEEDED
           build/linux/hakux-game; test $? -eq 1     # its usage: it loads and starts
         shell: bash {0}
+      - name: What the app's job needs
+        run: |
+          cmake --install build/linux --strip --prefix "$RUNNER_TEMP/out/game"
+          cp -L "$RUNNER_TEMP/prefix/lib/libSDL3.so.0" "$RUNNER_TEMP/out/"
+          cp -r "$RUNNER_TEMP/deps/roboto" "$RUNNER_TEMP/out/"
+          tar -C "$RUNNER_TEMP/out" -cf native-linux.tar .
       - uses: actions/upload-artifact@v4
         with:
           name: hakux-game-linux-arm64
-          path: build/linux/hakux-game
+          path: native-linux.tar
+
+  linux-app:
+    if: github.repository != 'rfandango/hakuX'
+    needs: linux
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config libsdl2-dev libegl1 libgles2 libgl1-mesa-dri
+      - uses: actions/download-artifact@v4
+        with:
+          name: hakux-game-linux-arm64
+      - run: mkdir "$RUNNER_TEMP/native" && tar -C "$RUNNER_TEMP/native" -xf native-linux.tar
+      - name: Tests and the release
+        run: |
+          cd android
+          bash ./gradlew --no-daemon -Dorg.gradle.java.home="$JAVA_HOME" -Phakux.linux=true \
+            -Phakux.game="$RUNNER_TEMP/native/game" -Phakux.sdl3="$RUNNER_TEMP/native/libSDL3.so.0" \
+            -Phakux.deps="$RUNNER_TEMP/native" -Phakux.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            :linuxApp:testSupervisor :linuxApp:test :linuxApp:tarball
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakux-linux-aarch64
+          path: android/linuxApp/build/dist/*.tar.gz
+          compression-level: 0
+      - name: The release runs, with no display
+        run: android/linuxApp/src/test/sh/smoke.sh android/linuxApp/build/dist/*.tar.gz smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke
+          path: smoke
 
   android:
     if: github.repository != 'rfandango/hakuX'
