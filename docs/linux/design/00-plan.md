@@ -13,16 +13,16 @@ on Android, from the same sources. Android's behaviour does not change.
 
 | Item | Branch | State |
 |---|---|---|
-| 01 Platform seams in the native core | `linux/01-platform-seams` | written; not compiled |
-| 02 Linux native host: `hakux`, CI | `linux/02-native-host` | written; not compiled, not run |
+| 01 Platform seams in the native core | `linux/01-platform-seams` | builds for Android and Linux; not run on a device |
+| 02 Linux native host: `hakux`, CI | `linux/02-native-host` | builds, starts (its usage), host tests pass; no game run yet |
 | 03 Shared Kotlin module (`:shared`): settings, per-game settings, controllers, savestates, library, mods, network, HDD tools | | not started |
 | 04 Linux app (`:linuxApp`): shell, library, settings, starting a game | | not started |
 | 05 In-game menu, savestates, cheats and overlays on Linux | | not started |
 | 06 Packaging: launcher script, trimmed Java runtime, first run | | not started |
 | 07 Thimsy OS: package, emulator definition, hotkey profile, Nano's paths (on `linux-next`) | | not started |
 
-Nothing past 02 should be stacked before CI has built 01 and 02 and a device
-has shown a game: the display path below is the port's main risk.
+Nothing past 02 should be stacked before a device has shown a game: the
+display path below is the port's main risk.
 
 ## Shared core and platform layers (native)
 
