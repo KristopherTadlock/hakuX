@@ -6,6 +6,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -21,16 +22,28 @@ import com.rfandango.haku_x.data.Controllers
 import com.rfandango.haku_x.data.XInput
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
 /** The whole app as the shell hosts it, the library's scan and all. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class LinuxAppTest {
   @get:Rule val home = TestHome()
+
+  /** The scene runs on the test's thread, which must then be the main one to lifecycles. */
+  @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
+  @After fun noMain() = Dispatchers.resetMain()
+
   private val code = AtomicInteger(-1)
 
   private fun ComposeUiTest.app(vararg env: Pair<String, String>): LinuxApp {
@@ -96,8 +109,9 @@ class LinuxAppTest {
     await("Some Pad")
     onNodeWithText("Some Pad").performScrollTo().performClick()
     await("Black")
-    onNodeWithText("A", useUnmergedTree = true).performScrollTo().performClick()
-    runOnIdle { app.padButton("/dev/input/event7", 5, true); app.padButton("/dev/input/event7", 5, false) }
+    onAllNodesWithText("A", useUnmergedTree = true).onFirst().performScrollTo().performClick()   // its binding's name is A too
+    await("Press a button")
+    assertTrue(runOnIdle { app.padButton("/dev/input/event7", 5, true) })
     waitUntil("the binding is saved", WAIT) {
       Controllers.load(home.platform()).profiles.values.any { it.bind[XInput.A] == listOf(Binding.Key(5)) }
     }
