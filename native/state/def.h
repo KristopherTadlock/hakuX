@@ -25,6 +25,7 @@
  */
 #include "native/state/state.h"
 
+#include <pthread.h>
 #include <stddef.h>
 
 #define NC_DEF_CAT2(a, b) a##b
@@ -32,12 +33,15 @@
 #define NC_SECTION(name)
 
 /* checks: sizes and members (NC_STATE_PROBE: statelock.py --sizes reads the
- * sizes from the assembly instead) */
+ * sizes from the assembly instead). The .def's sizes are Android's; a record
+ * with a lock (one, never stored) is larger by the difference where the C
+ * library's mutex is: glibc's 48 bytes for bionic's 40. */
+#define NC_LOCK_EXTRA (sizeof(pthread_mutex_t) - 40)
 #ifdef NC_STATE_PROBE
 #define NC_REC(T, size) const unsigned long nc_probe_size_##T = sizeof(T);
 #else
 #define NC_REC(T, size)                                                                            \
-    _Static_assert(sizeof(T) == (size), #T " changed size: list its new member in its .def (NC_F or " \
+    _Static_assert(sizeof(T) == (size) || sizeof(T) == (size) + NC_LOCK_EXTRA, #T " changed size: list its new member in its .def (NC_F or " \
                                            "NC_SKIP), then tools/native/statelock.py --sizes");
 #endif
 #define NC_F(T, m, ty, n, s, u)                                                                    \

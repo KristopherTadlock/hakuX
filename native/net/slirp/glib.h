@@ -10,6 +10,7 @@
 
 #include "native/compat/glib/glib.h"
 
+#include <signal.h>        /* GLib's own brings it; misc.c needs it */
 #include <stdio.h>
 #include <strings.h>
 
