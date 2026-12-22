@@ -3,9 +3,11 @@ package com.rfandango.haku_x.linux.shell
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.asComposeCanvas
 import org.jetbrains.skia.BackendRenderTarget
+import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Color
 import org.jetbrains.skia.DirectContext
 import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
 import org.jetbrains.skia.Surface
 import org.jetbrains.skia.SurfaceColorFormat
 import org.jetbrains.skia.SurfaceOrigin
@@ -65,8 +67,10 @@ internal class SkiaWindow(screen: Screen) {
 
   /** The frame just drawn, before the swap. */
   fun writePng(file: File) {
-    val image = surface!!.makeImageSnapshot()
-    val png = checkNotNull(image.encodeToData(EncodedImageFormat.PNG)) { "the frame can't be read" }
+    val pixels = Bitmap()
+    pixels.allocN32Pixels(screen.windowWidth, screen.windowHeight)
+    check(surface!!.readPixels(pixels, 0, 0)) { "the frame can't be read" }
+    val png = checkNotNull(Image.makeFromBitmap(pixels).encodeToData(EncodedImageFormat.PNG)) { "no PNG" }
     file.absoluteFile.parentFile.mkdirs()
     file.writeBytes(png.bytes)
   }
