@@ -1,0 +1,83 @@
+# The fork's checks: the host tests, the Linux port built on arm64, and
+# Android's core and app built from the same tree. Not for upstream.
+name: ci
+
+on:
+  push:
+    branches: ["linux/**", "thimsy/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    if: github.repository != 'rfandango/hakuX'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang ninja-build
+      - run: tools/native/fetch-deps.sh "$RUNNER_TEMP/deps" tests
+      - run: cmake -S tests/hle -B build/hle-tests -G Ninja -DCMAKE_C_COMPILER=clang -DNC_DEPS="$RUNNER_TEMP/deps"
+      - run: ninja -C build/hle-tests
+      - run: ctest --test-dir build/hle-tests --output-on-failure
+
+  linux:
+    if: github.repository != 'rfandango/hakuX'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm ninja-build pkg-config libdrm-dev libasound2-dev libudev-dev zlib1g-dev
+      - run: tools/native/fetch-deps.sh "$RUNNER_TEMP/deps" linux
+      - name: SDL3 (gamepads and sound only)
+        run: |
+          cmake -S "$RUNNER_TEMP/deps/SDL3" -B "$RUNNER_TEMP/sdl" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix" -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          ninja -C "$RUNNER_TEMP/sdl" install
+      - run: |
+          cmake -S native -B build/linux -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_BUILD_TYPE=Release -DNC_DEPS="$RUNNER_TEMP/deps" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+      - run: ninja -C build/linux hakux xboxrun
+      - name: What it is and needs
+        run: |
+          file build/linux/hakux
+          readelf -d build/linux/hakux | grep NEEDED
+          build/linux/hakux; test $? -eq 1     # its usage: it loads and starts
+        shell: bash {0}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hakux-linux-arm64
+          path: build/linux/hakux
+
+  android:
+    if: github.repository != 'rfandango/hakuX'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      NDK: 29.0.14206865
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+      - run: tools/native/fetch-deps.sh "$RUNNER_TEMP/deps" android
+      - run: |
+          cmake -S native -B build/native/core -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
+            -DNC_DEPS="$RUNNER_TEMP/deps"
+      - run: ninja -C build/native/core hakuxcore xboxrun
+      - run: ANDROID_NDK="$ANDROID_HOME/ndk/$NDK" bash tools/native/app-libs.sh
+      - run: cd android && bash ./gradlew --no-daemon assembleDebug
