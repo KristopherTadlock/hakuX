@@ -1,7 +1,7 @@
 /*
- * hakuX native core, app front end (libhakuxcore.so): SDL3 window and input,
- * the core on its own thread, and the HLE GPU's frames presented (through
- * its Vulkan swapchain).
+ * hakuX native core, app front end (Android's libhakuxcore.so, Linux's hakux):
+ * the window, the core on its own thread (session.h), and the HLE GPU's
+ * frames presented (hw/xbox/hle/vk/swapchain.c).
  * Independent of xemu: it talks to native/core and the HLE GPU's display only.
  */
 #ifndef NATIVE_APP_APP_H
@@ -49,7 +49,8 @@ void nc_vk_driver_load(const char *spec);
  * system driver after a failed load: the kernel's default, 8). */
 int nc_vk_driver_kgsl_priority(void);
 
-/* vsync.c — the panel's vsyncs to the emulated display's vblank clock. */
+/* vsync_android.c, vsync_linux.c — the panel's vsyncs to the emulated
+ * display's vblank clock. */
 void nc_vsync_start(void);
 
 #endif
