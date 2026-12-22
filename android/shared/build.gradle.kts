@@ -202,8 +202,7 @@ kotlin {
       implementation(compose.desktop.currentOs)
       @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
       implementation(compose.desktop.uiTestJUnit4)
-      // Dispatchers.Main in a test; the Linux shell brings its own
-      implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
+      implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     }
   }
 }

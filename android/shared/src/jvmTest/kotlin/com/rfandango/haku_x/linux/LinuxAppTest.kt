@@ -21,16 +21,28 @@ import com.rfandango.haku_x.data.Controllers
 import com.rfandango.haku_x.data.XInput
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
 /** The whole app as the shell hosts it, the library's scan and all. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class LinuxAppTest {
   @get:Rule val home = TestHome()
+
+  /** The scene runs on the test's thread, which must then be the main one to lifecycles. */
+  @Before fun main() = Dispatchers.setMain(UnconfinedTestDispatcher())
+  @After fun noMain() = Dispatchers.resetMain()
+
   private val code = AtomicInteger(-1)
 
   private fun ComposeUiTest.app(vararg env: Pair<String, String>): LinuxApp {
