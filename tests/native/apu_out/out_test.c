@@ -1,13 +1,17 @@
 /*
- * Device test of the APU's output (native/dev/apu/out.c): a real AAudio
- * stream drains the ring a producer keeps between apu.c's watermarks; the
- * stream is then lost the way AAudio reports a disconnect (its error
- * callback; no route change can be made from adb), and the ring must keep
+ * Device test of the APU's output (native/dev/apu/out.c): a real device
+ * (AAudio's stream, or Linux's) drains the ring a producer keeps between
+ * apu.c's watermarks; it is then lost the way AAudio reports a disconnect
+ * (its error callback; no route change can be made from adb), and the ring must keep
  * draining (reopen_thread) until a new stream plays it again.
  *
  *   $NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android28-clang -O1 -I. \
- *       tests/native/apu_out/out_test.c -laaudio -llog -o out_test
+ *       tests/native/apu_out/out_test.c native/dev/apu/out_aaudio.c -laaudio -llog -o out_test
  *   adb push out_test /data/local/tmp/ && adb shell /data/local/tmp/out_test
+ *
+ * On Linux:
+ *   clang -O1 -I. tests/native/apu_out/out_test.c native/dev/apu/out_sdl.c \
+ *       $(pkg-config --cflags --libs sdl3) -lpthread -o out_test && ./out_test
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -94,7 +98,7 @@ int main(void)
 {
     const int drain = apu_out_open(48 * FRAME, SAMPLES, &g_wake);
     g_high = 3 * drain;
-    check(g_out.stream != NULL, "a stream opened");
+    check(g_out.dev != NULL, "a stream opened");
     pthread_t t;
     pthread_create(&t, NULL, producer, NULL);
     sleep(1);                   /* the stream starting */
@@ -106,16 +110,16 @@ int main(void)
     check(cb >= 20 && pushed >= 160, "the stream drains the ring (~23 callbacks, ~188 frames a second)");
     check(short_cb == 0, "no short callbacks");
 
-    AAudioStream *lost = g_out.stream;
-    on_error(lost, NULL, AAUDIO_ERROR_DISCONNECTED);
-    on_error(lost, NULL, AAUDIO_ERROR_DISCONNECTED);    /* a second report: one reopen */
+    ApuOutDev *lost = g_out.dev;
+    apu_out_lost(lost, "disconnected");
+    apu_out_lost(lost, "disconnected");    /* a second report: one reopen */
     second(&pushed, &cb, &short_cb);
     printf("  after the loss: %d frames pushed, %u callbacks\n", pushed, cb);
     check(pushed >= 160, "the ring kept draining at the device's rate");
 
     /* (the new stream can have the closed one's address) */
     pthread_mutex_lock(&g_out.mu);
-    AAudioStream *now = g_out.stream;
+    ApuOutDev *now = g_out.dev;
     pthread_mutex_unlock(&g_out.mu);
     check(now != NULL, "a new stream opened");
     check(!__atomic_load_n(&g_out.reopening, __ATOMIC_ACQUIRE), "reopen_thread finished");
@@ -124,9 +128,9 @@ int main(void)
     printf("  playing again: %d frames pushed, %u callbacks, %u short\n", pushed, cb, short_cb);
     check(cb >= 20 && pushed >= 160, "the new stream drains the ring");
 
-    on_error((AAudioStream *)&g_failed, NULL, AAUDIO_ERROR_DISCONNECTED);  /* not the current one */
+    apu_out_lost((ApuOutDev *)&g_failed, "disconnected");  /* not the current one */
     usleep(100000);
-    check(g_out.stream == now && !g_out.reopening, "an error from another stream is ignored");
+    check(g_out.dev == now && !g_out.reopening, "an error from another stream is ignored");
 
     nc_audio_set_paused(true);
     second(&pushed, &cb, &short_cb);

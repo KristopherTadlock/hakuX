@@ -99,9 +99,13 @@ target_link_libraries(hakux_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang 
 # The MCPX APU: xemu's device (hw/xbox/mcpx/apu) ported onto the core's own
 # services (native/dev/apu/apu_base.h).
 set(NC_APU "${CMAKE_CURRENT_SOURCE_DIR}/dev/apu")
+if(ANDROID)
+  set(NC_APU_PLATFORM ${NC_APU}/out_aaudio.c)      # the sound device (out_dev.h)
+endif()
 add_library(hakux_apu STATIC
   ${NC_APU}/apu.c
   ${NC_APU}/out.c
+  ${NC_APU_PLATFORM}
   ${NC_APU}/state.c
   ${NC_APU}/dsp/debug.c
   ${NC_APU}/dsp/dsp.c
