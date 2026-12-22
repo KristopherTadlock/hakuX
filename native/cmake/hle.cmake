@@ -8,7 +8,13 @@ set(NC_DEPS "D:/tools/native-deps" CACHE PATH "native core third-party sources")
 
 add_library(nc_volk STATIC "${NC_DEPS}/volk/volk.c")
 target_include_directories(nc_volk PUBLIC "${NC_DEPS}/volk")
-target_compile_definitions(nc_volk PUBLIC VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
+target_compile_definitions(nc_volk PUBLIC VK_NO_PROTOTYPES)
+if(ANDROID)
+  target_compile_definitions(nc_volk PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
+else()
+  # Android's Vulkan headers are the NDK's; Linux's NC_DEPS/vulkan-headers
+  target_include_directories(nc_volk PUBLIC "${NC_DEPS}/vulkan-headers/include")
+endif()
 
 add_library(nc_spirv_reflect STATIC "${NC_DEPS}/spirv_reflect/spirv_reflect.c")
 target_include_directories(nc_spirv_reflect PUBLIC "${NC_DEPS}/spirv_reflect")
@@ -33,6 +39,12 @@ set(NC_VSH "${NC_DEPS}/root/subprojects/nv2a_vsh_cpu/src")
 # RAM shared with the GPU (uma/uma.h) and its import (vk/ram_import.h).
 if(ANDROID)
   set(NC_HLE_PLATFORM ${NC_HLE}/uma/uma_ahb.c ${NC_HLE}/vk/ram_import_ahb.c ${NC_HLE}/vk/wsi_android.c)
+  set(NC_HLE_PLATFORM_LIBS android ${NC_LOG_LIB})
+else()
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(NC_DRM REQUIRED IMPORTED_TARGET libdrm>=2.4.114)
+  set(NC_HLE_PLATFORM ${NC_HLE}/uma/uma_dmabuf.c ${NC_HLE}/vk/ram_import_dmabuf.c ${NC_HLE}/vk/wsi_kms.c)
+  set(NC_HLE_PLATFORM_LIBS PkgConfig::NC_DRM Threads::Threads m ${CMAKE_DL_LIBS})
 endif()
 
 # Every HLE GPU source.
@@ -94,13 +106,17 @@ target_include_directories(hakux_hle PRIVATE "${HAKUX_FEX_DIR}/External/xxhash")
 target_compile_definitions(hakux_hle PUBLIC CONFIG_VULKAN=1 HAKUX_HLE_GPU=1 HAKUX_NATIVE_CORE=1)
 target_compile_options(hakux_hle PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare)
 target_link_libraries(hakux_hle PUBLIC nc_glib nc_volk nc_spirv_reflect glslang SPIRV
-                      glslang-default-resource-limits android log)
+                      glslang-default-resource-limits ${NC_HLE_PLATFORM_LIBS})
 
 # The MCPX APU: xemu's device (hw/xbox/mcpx/apu) ported onto the core's own
 # services (native/dev/apu/apu_base.h).
 set(NC_APU "${CMAKE_CURRENT_SOURCE_DIR}/dev/apu")
 if(ANDROID)
   set(NC_APU_PLATFORM ${NC_APU}/out_aaudio.c)      # the sound device (out_dev.h)
+  set(NC_APU_PLATFORM_LIBS aaudio ${NC_LOG_LIB})
+else()
+  set(NC_APU_PLATFORM ${NC_APU}/out_sdl.c)
+  set(NC_APU_PLATFORM_LIBS SDL3::SDL3)
 endif()
 add_library(hakux_apu STATIC
   ${NC_APU}/apu.c
@@ -118,4 +134,4 @@ add_library(hakux_apu STATIC
 target_include_directories(hakux_apu PRIVATE "${NC_REPO}")
 target_compile_options(hakux_apu PRIVATE -Wno-unused-parameter -Wno-unused-function -Wno-sign-compare
                        -Wno-unused-variable)
-target_link_libraries(hakux_apu PUBLIC hakux_hle aaudio log)
+target_link_libraries(hakux_apu PUBLIC hakux_hle ${NC_APU_PLATFORM_LIBS})

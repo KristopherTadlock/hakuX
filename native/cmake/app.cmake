@@ -1,3 +1,21 @@
+# Linux: the hakux program (native/app/linux_main.c), one game a run.
+if(NOT ANDROID)
+  add_executable(hakux
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_main.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/pad_sdl.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/session.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/present.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/vsync_linux.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
+  )
+  target_link_libraries(hakux PRIVATE hakux_native hakux_hle SDL3::SDL3)
+  target_link_options(hakux PRIVATE -Wl,--gc-sections)
+  target_compile_options(hakux PRIVATE -Wall -Wno-unused-parameter)
+  install(TARGETS hakux RUNTIME DESTINATION bin)
+  return()
+endif()
+
 # The hakuX app's native core: libhakuxcore.so, loaded by NativeCoreActivity
 # next to libSDL3.so. The front end (native/app) is the only thing it exports
 # (SDL_main and its JNI); everything linked in statically stays hidden.
@@ -33,13 +51,14 @@ add_subdirectory("${NC_SDL3}" sdl3 EXCLUDE_FROM_ALL)
 
 add_library(hakuxcore SHARED
   "${CMAKE_CURRENT_SOURCE_DIR}/app/app_main.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/pad_sdl.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/session.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/present.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vsync_android.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vklayer.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/app/vkdriver.c"
 )
-target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle SDL3::SDL3-shared android log)
+target_link_libraries(hakuxcore PRIVATE hakux_native hakux_hle SDL3::SDL3-shared android ${NC_LOG_LIB})
 if(TARGET adrenotools)
   target_link_libraries(hakuxcore PRIVATE adrenotools)
   target_compile_definitions(hakuxcore PRIVATE NC_ADRENOTOOLS=1)

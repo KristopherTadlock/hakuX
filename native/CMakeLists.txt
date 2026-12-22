@@ -2,13 +2,32 @@
 #
 # hakux_native is the core library; xboxrun runs a title from the command
 # line on the device (adb shell) for the frontier loop. Cross-compiled with
-# the NDK into build/native/core; the steps are in android/README.md.
+# the NDK into build/native/core; the steps are in android/README.md. Without
+# the NDK it is the Linux port's (arm64, clang): the hakux program; the steps
+# are in docs/linux/README.md.
 cmake_minimum_required(VERSION 3.20)
 project(hakux_native C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(ANDROID)
+  set(NC_LOG_LIB log)
+else()
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    message(FATAL_ERROR "The core runs on arm64 only (${CMAKE_SYSTEM_PROCESSOR}): build there, or cross-compile")
+  endif()
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "The core needs clang (FEX's preserve_all calls): -DCMAKE_C_COMPILER=clang "
+      "-DCMAKE_CXX_COMPILER=clang++")
+  endif()
+  set(NC_LOG_LIB)
+  add_compile_definitions(_GNU_SOURCE)          # bionic declares it all
+  add_link_options(-fuse-ld=lld)
+  find_package(Threads REQUIRED)
+  find_package(SDL3 REQUIRED CONFIG)            # the system's: gamepads and sound
+endif()
 
 # ThinLTO for Release builds of everything but FEX (its own ENABLE_LTO stays
 # off, fex.cmake): the decoder and the renderer ~2% lighter (the RP5, DOA2).
@@ -109,14 +128,14 @@ target_include_directories(hakux_native PUBLIC "${NC_REPO}")
 target_include_directories(hakux_native PRIVATE "${HAKUX_FEX_DIR}/External/xxhash")
 # The HLE layer's pure modules build without QEMU in this mode.
 target_compile_definitions(hakux_native PRIVATE HLE_HOST_TEST)
-target_link_libraries(hakux_native PUBLIC nc_fex hakux_hle hakux_apu nc_slirp log z)
+target_link_libraries(hakux_native PUBLIC nc_fex hakux_hle hakux_apu nc_slirp ${NC_LOG_LIB} z)
 target_compile_options(hakux_native PRIVATE -Wall -Wno-unused-parameter)
 
 # xboxrun's custom Vulkan driver ("vkdriver="): the app's code for it
 # (native/app/vkdriver.c, vklayer.c), through adrenotools when NC_DEPS has it
 # (cmake/app.cmake).
 add_executable(xboxrun run/xboxrun.c run/capture.c app/vkdriver.c app/vklayer.c)
-target_link_libraries(xboxrun PRIVATE hakux_native hakux_hle z log)
+target_link_libraries(xboxrun PRIVATE hakux_native hakux_hle z ${NC_LOG_LIB})
 target_link_libraries(hakux_hle PUBLIC hakux_native)
 target_link_libraries(nc_slirp PRIVATE hakux_native)   # nc_log
 
