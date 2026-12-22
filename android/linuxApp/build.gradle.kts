@@ -138,6 +138,8 @@ val dist by tasks.registering {
     )
     // X11's side of java.desktop and its sound: never loaded, and they need libraries the image hasn't
     for (n in listOf("awt_xawt", "jawt", "splashscreen", "jsound")) runtime.resolve("lib/lib$n.so").delete()
+    // for heaps of 32 GB and more
+    runtime.resolve("lib/server/classes_nocoops.jsa").delete()
 
     val share = "share/hakux"
     val font = given("hakux.deps").resolve("roboto")
