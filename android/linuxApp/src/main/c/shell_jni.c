@@ -36,7 +36,7 @@
 #define HOTPLUG_MS 3500         /* SDL finds a new device within this (by udev, or its own search) */
 
 /* The events' kinds, as ShellEvent has them. */
-enum { EV_QUIT = 1, EV_SIZE, EV_BUTTON, EV_AXIS, EV_PAD, EV_KEY, EV_TEXT, EV_FINGER, EV_REDRAW };
+enum { OUT_QUIT = 1, OUT_SIZE, OUT_BUTTON, OUT_AXIS, OUT_PAD, OUT_KEY, OUT_TEXT, OUT_FINGER, OUT_REDRAW };
 
 static SDL_Window *g_window;
 static SDL_GLContext g_context;
@@ -394,7 +394,7 @@ static void put_text(Out *o, const char *s)
         while (more-- && (*s & 0xC0) == 0x80) {
             code = code << 6 | (*s++ & 0x3F);
         }
-        put(o, EV_TEXT, code, 0, 0);
+        put(o, OUT_TEXT, code, 0, 0);
     }
 }
 
@@ -410,26 +410,26 @@ static void put_finger(Out *o, const SDL_TouchFingerEvent *f, int action)
     const float x = SDL_clamp(f->x, 0.f, 1.f), y = SDL_clamp(f->y, 0.f, 1.f);
     const float px = turn == 90 ? 1 - y : turn == 180 ? 1 - x : turn == 270 ? y : x;
     const float py = turn == 90 ? x : turn == 180 ? 1 - y : turn == 270 ? 1 - x : y;
-    put(o, EV_FINGER, (int)f->fingerId, action, (int)(px * 65535) << 16 | (int)(py * 65535));
+    put(o, OUT_FINGER, (int)f->fingerId, action, (int)(px * 65535) << 16 | (int)(py * 65535));
 }
 
 static void put_event(Out *o, const SDL_Event *e)
 {
     switch (e->type) {
     case SDL_QUIT:
-        put(o, EV_QUIT, 0, 0, 0);
+        put(o, OUT_QUIT, 0, 0, 0);
         break;
     case SDL_WINDOWEVENT:
         if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-            put(o, EV_SIZE, 0, 0, 0);
+            put(o, OUT_SIZE, 0, 0, 0);
         } else if (e->window.event == SDL_WINDOWEVENT_EXPOSED) {
-            put(o, EV_REDRAW, 0, 0, 0);
+            put(o, OUT_REDRAW, 0, 0, 0);
         }
         break;
     case SDL_CONTROLLERDEVICEADDED: {
         SDL_GameController *p = SDL_GameControllerOpen(e->cdevice.which);
         if (p) {
-            put(o, EV_PAD, SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(p)), 0, 1);
+            put(o, OUT_PAD, SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(p)), 0, 1);
         }
         break;
     }
@@ -438,19 +438,19 @@ static void put_event(Out *o, const SDL_Event *e)
         if (p) {
             SDL_GameControllerClose(p);
         }
-        put(o, EV_PAD, e->cdevice.which, 0, 0);
+        put(o, OUT_PAD, e->cdevice.which, 0, 0);
         break;
     }
     case SDL_CONTROLLERBUTTONDOWN:
     case SDL_CONTROLLERBUTTONUP:
-        put(o, EV_BUTTON, e->cbutton.which, e->cbutton.button, e->cbutton.state == SDL_PRESSED);
+        put(o, OUT_BUTTON, e->cbutton.which, e->cbutton.button, e->cbutton.state == SDL_PRESSED);
         break;
     case SDL_CONTROLLERAXISMOTION:
-        put(o, EV_AXIS, e->caxis.which, e->caxis.axis, e->caxis.value);
+        put(o, OUT_AXIS, e->caxis.which, e->caxis.axis, e->caxis.value);
         break;
     case SDL_KEYDOWN:
     case SDL_KEYUP:
-        put(o, EV_KEY, e->key.keysym.sym, e->key.keysym.mod, e->key.state == SDL_PRESSED);
+        put(o, OUT_KEY, e->key.keysym.sym, e->key.keysym.mod, e->key.state == SDL_PRESSED);
         break;
     case SDL_TEXTINPUT:
         put_text(o, e->text.text);
@@ -502,7 +502,7 @@ JNIEXPORT jint JNICALL FN(waitEvents)(JNIEnv *env, jobject thiz, jint timeout, j
         if (g_hook_rotation) {          /* SDL turns the window at its next swap: there must be one */
             const int r = g_hook_rotation();
             if (turned != -2 && r != turned) {
-                put(&o, EV_REDRAW, 0, 0, 0);
+                put(&o, OUT_REDRAW, 0, 0, 0);
             }
             turned = r;
         }

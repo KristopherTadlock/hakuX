@@ -141,10 +141,18 @@ val dist by tasks.registering {
     val share = "share/hakux"
     val font = given("hakux.deps").resolve("roboto")
     put(font.resolve("Roboto.ttf"), "$share/fonts/ui.ttf")
-    put(font.resolve("OFL.txt"), "$share/licenses/Roboto.license.txt")
-    for (l in repo.resolve("licenses").listFiles()!! + file("licenses").listFiles()!!) put(l, "$share/licenses/${l.name}")
-    put(repo.resolve("COPYING"), "$share/licenses/GPL-3.0.txt")
-    put(repo.resolve("LICENSE"), "$share/licenses/LICENSE")
+
+    // every licence as <name>.txt in small letters: the package that installs this asks for some by name
+    fun licence(from: File, name: String = from.name) =
+      put(from, "$share/licenses/${name.lowercase().removeSuffix(".txt").removeSuffix(".license")}.txt")
+    for (l in repo.resolve("licenses").listFiles()!! + file("licenses").listFiles()!!) licence(l)
+    licence(repo.resolve("COPYING"), "gpl-3.0")
+    licence(repo.resolve("LICENSE"), "hakux")
+    licence(font.resolve("OFL.txt"), "roboto")
+    licence(runtime.resolve("legal/java.base/LICENSE"), "gpl-2.0-classpath")
+    // the in-game menu's text drawing, in a tree that has it
+    given("hakux.deps").resolve("stb/LICENSE").takeIf(File::exists)?.let { licence(it, "stb") }
+
     for (m in repo.resolve("mods").listFiles()!!) if (m.isDirectory) put(m, "$share/mods/${m.name}")
     val commit = output("git", "rev-parse", "HEAD").trim()
     val source = findProperty("hakux.source") ?: "https://github.com/rfandango/hakuX"
@@ -152,7 +160,7 @@ val dist by tasks.registering {
     top.resolve("$share/SOURCE.txt").writeText(
       """
       hakuX for Linux $versionName is free software under the GNU GPL, version 3 or
-      later (licenses/LICENSE). Its source, with the scripts that built this release:
+      later (licenses/hakux.txt). Its source, with the scripts that built this release:
 
           $source
           commit $commit

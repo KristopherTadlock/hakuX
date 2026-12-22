@@ -117,7 +117,7 @@ is "the game ended by itself, the library stayed away" "java --mode=library game
 
 plan "10" "stubborn"
 start dash; until_up; t=$SECONDS; kill -TERM $pid; wait $pid; is "SIGTERM to a game that hangs" 0 $?
-t=$((SECONDS - t)); is "killed after 10 s, not much later" 1 $((t >= 10 && t <= 15))
+t=$((SECONDS - t)); is "killed after 10 s, not much later" 1 $((t >= 9 && t <= 12))
 
 plan "10" "stubborn"
 start dash; until_up; kill -KILL $pid; wait $pid 2> /dev/null

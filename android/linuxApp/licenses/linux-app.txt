@@ -1,21 +1,22 @@
 What the Linux release has beside hakuX's own code and the native core's parts
-(their licences are the other files of this folder):
+(their licences are the other files of this folder; hakux.txt says which part
+has which, by the names the files have in the source):
 
 Kotlin, kotlinx.coroutines, Compose Multiplatform, AndroidX (lib/app)
     Copyright JetBrains s.r.o. and the Kotlin contributors; The Android Open
-    Source Project. Apache License 2.0: Apache-2.0.txt
+    Source Project. Apache License 2.0: apache-2.0.txt
 Skiko (lib/app, lib/native/libskiko-linux-arm64.so)
-    Copyright JetBrains s.r.o. Apache License 2.0: Apache-2.0.txt
+    Copyright JetBrains s.r.o. Apache License 2.0: apache-2.0.txt
 Skia, inside Skiko's library
-    Copyright (c) 2011 Google Inc. BSD 3-clause: Skia.license.txt; the notices
+    Copyright (c) 2011 Google Inc. BSD 3-clause: skia.txt; the notices
     of the parts it brings (FreeType, HarfBuzz, ICU, libpng, libjpeg-turbo,
     libwebp, expat, zlib) are at https://github.com/JetBrains/skia
 OpenJDK 21 (runtime)
     Copyright Oracle and/or its affiliates and the OpenJDK contributors. GPL
-    version 2 with the Classpath Exception: runtime/legal has it, and those of
-    its parts
+    version 2 with the Classpath Exception: gpl-2.0-classpath.txt; runtime/legal
+    has those of its parts
 Roboto (share/hakux/fonts/ui.ttf)
     Copyright 2011 The Roboto Project Authors. SIL Open Font License 1.1:
-    Roboto.license.txt
+    roboto.txt
 Parts of bin/hakux, lib/native/libhakuxshell.so, its stand-in libraries and the
 app's shell are from Joey64's Linux port (GPL-3.0-or-later, as hakuX).

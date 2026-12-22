@@ -39,7 +39,7 @@ internal object Sdl {
   }
 }
 
-/** One of waitEvents' records: a kind (EV_ in shell_jni.c) and three numbers. */
+/** One of waitEvents' records: a kind (OUT_ in shell_jni.c) and three numbers. */
 internal class ShellEvent(val kind: Int, val a: Int, val b: Int, val c: Int) {
   companion object {
     const val QUIT = 1

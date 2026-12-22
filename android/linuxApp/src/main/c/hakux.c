@@ -34,7 +34,7 @@
 #define EXIT_RUNNING 4
 #define EXIT_CRASH 70
 #define NOT_EXECUTED 127
-#define GRACE_S 12              /* from SIGTERM to SIGKILL: a game ends its frame and its disk first */
+#define GRACE_S 10              /* from SIGTERM to SIGKILL: a game ends its frame and its disk first */
 #define ARGS_MAX (1 << 20)
 
 static char *g_app, *g_cache, *g_run;   /* the install; cache/; cache/run/ */
