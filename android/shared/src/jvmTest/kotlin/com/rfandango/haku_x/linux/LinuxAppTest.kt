@@ -6,6 +6,7 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -108,8 +109,9 @@ class LinuxAppTest {
     await("Some Pad")
     onNodeWithText("Some Pad").performScrollTo().performClick()
     await("Black")
-    onNodeWithText("A", useUnmergedTree = true).performScrollTo().performClick()
-    runOnIdle { app.padButton("/dev/input/event7", 5, true); app.padButton("/dev/input/event7", 5, false) }
+    onAllNodesWithText("A", useUnmergedTree = true).onFirst().performScrollTo().performClick()   // its binding's name is A too
+    await("Press a button")
+    assertTrue(runOnIdle { app.padButton("/dev/input/event7", 5, true) })
     waitUntil("the binding is saved", WAIT) {
       Controllers.load(home.platform()).profiles.values.any { it.bind[XInput.A] == listOf(Binding.Key(5)) }
     }
