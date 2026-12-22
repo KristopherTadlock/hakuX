@@ -27,9 +27,7 @@
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef __ANDROID__
 #include "hw/xbox/hle/prop.h"
-#endif
 
 #define STATUS_NO_MORE_FILES          0x80000006u
 #define STATUS_INVALID_DEVICE_REQUEST 0xC0000010u
@@ -666,12 +664,10 @@ void nc_io_set_device_time(bool on)
 {
     g_devtime = on;
     const char *e = getenv("NC_DEVTIME");
-#ifdef __ANDROID__
     char v[PROP_VALUE_MAX];
     if (!e && hle_prop_get("debug.hakux.devtime", v) > 0) {
         e = v;
     }
-#endif
     if (e) {
         sscanf(e, "%u,%u,%u,%u", &g_dev_disc.req_us, &g_dev_disc.kbps, &g_dev_hdd.req_us, &g_dev_hdd.kbps);
     }

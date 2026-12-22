@@ -13,7 +13,6 @@
 #include "hw/xbox/hle/vk/swapchain.h"
 
 #include <string.h>
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
 #include <time.h>
 

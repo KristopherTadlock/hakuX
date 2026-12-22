@@ -20,10 +20,7 @@
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/vk/vkdev.h"
 
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
-#endif
 
 void hle_draw_ibuf_lost(void);
 
@@ -164,12 +161,10 @@ static bool batch_wanted(void)
     if (e) {
         return atoi(e) != 0;
     }
-#ifdef __ANDROID__
     char v[PROP_VALUE_MAX] = "";
     if (hle_prop_get("debug.hakux.batch", v) > 0 && v[0]) {
         return atoi(v) != 0;
     }
-#endif
     return true;
 }
 

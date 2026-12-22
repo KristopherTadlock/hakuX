@@ -2812,14 +2812,12 @@ static void state(void)
  * skinning mode and the first two attributes' formats (position, weights) */
 static void drawlog(const HleCmdDraw *d, bool ff)
 {
-#ifdef __ANDROID__
     static HleProp prop;
     static unsigned polls;
     char v[PROP_VALUE_MAX];
     if ((polls++ & 255) == 0 && hle_prop_new(&prop, "debug.hakux.pbdraws", v)) {
         g_dlog_left = atoi(v);
     }
-#endif
     if (g_dlog_left <= 0) {
         return;
     }

@@ -380,7 +380,6 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
             const char *e = getenv("HAKUX_HLE_TEXDUMP");
             want = e ? atoll(e) : -1;
         }
-#ifdef __ANDROID__
         {   /* on demand: a new value of debug.hakux.texdump=<id>, its next upload */
             static HleProp prop;
             char v[PROP_VALUE_MAX];
@@ -388,7 +387,6 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
                 want = atoll(v);
             }
         }
-#endif
         if (want == id) {
             want = -1;
             g_autofree char *p = g_strdup_printf("%shle_shadow/tex_%u_f%x_%ux%u_l%u.bin",

@@ -77,7 +77,6 @@ void hle_probe_hit(const HleCpu *c)
         e = getenv("HAKUX_HLE_PROBE_WORD");
         word_va = e ? (uint32_t)strtoul(e, NULL, 16) : 0;
     }
-#ifdef __ANDROID__
     /* debug.hakux.probe, a new value: each probe logs its first hits again
      * (a scene reached after the boot spent them) */
     static HleProp prop;
@@ -89,7 +88,6 @@ void hle_probe_hit(const HleCpu *c)
         }
         hle_log("hakuX-hle-probe", "re-armed (%s)", v);
     }
-#endif
     for (unsigned i = 0; i < MAX_PROBES; i++) {
         if (g_probe[i].va != va) {
             continue;

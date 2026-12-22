@@ -37,7 +37,6 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/stat.h>
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
 #include <sys/syscall.h>
 #include <unistd.h>

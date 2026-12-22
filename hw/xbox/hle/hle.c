@@ -12,7 +12,6 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
-#include <sys/system_properties.h>
 #endif
 
 HleRuntime g_hle;
@@ -218,7 +217,6 @@ void hle_prof_init(void)
 /* On demand (debug): a new value of the property debug.hakux.perf turns the
  * profile on for debug.hakux.perfsec seconds (default 10); the late-frame
  * report and GPU times follow the profile. */
-#ifdef __ANDROID__
 /* Guest PC sampler (debug, during a perf capture): ~1000 times a second the
  * vCPU's EIP (racy: synced at translation-block boundaries) or "halted";
  * the hottest EIPs are logged when the capture ends. */
@@ -314,11 +312,9 @@ static void smp_stop(void)
         g_smp.cnt[best] = 0;
     }
 }
-#endif
 
 static void prof_poll(void)
 {
-#ifdef __ANDROID__
     static HleProp prop;
     static int64_t until;
     static int env_on = -1;             /* HAKUX_HLE_PROF at boot */
@@ -342,7 +338,6 @@ static void prof_poll(void)
         smp_stop();
         hle_log("hakuX-hle-prof", "perf capture off");
     }
-#endif
 }
 
 /* Per second: milliseconds of host time per bucket (calls). */

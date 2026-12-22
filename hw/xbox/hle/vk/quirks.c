@@ -6,10 +6,7 @@
 
 #include "hw/xbox/hle/hle.h"
 
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
-#endif
 
 uint32_t g_hle_quirks;
 
@@ -287,7 +284,6 @@ void hle_quirks_init(VkPhysicalDevice phys)
 
 void hle_quirks_poll(void)
 {
-#ifdef __ANDROID__
     static char last[PROP_VALUE_MAX];
     static uint32_t polls;
     if (polls++ % 30) {
@@ -299,6 +295,5 @@ void hle_quirks_poll(void)
         strcpy(last, v);
         set(apply(g_defaults, v), v[0] ? "debug.hakux.quirks" : NULL);
     }
-#endif
 }
 

@@ -7,9 +7,6 @@
  */
 #include "hw/xbox/hle/base.h"
 #include <math.h>
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
-#endif
 
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/prop.h"
@@ -2926,7 +2923,6 @@ void hle_draw_psframe_poll(uint64_t swap)
     }
     probe_log(swap);
     hle_quirks_poll();
-#ifdef __ANDROID__
     static int64_t next_poll;
     if ((int64_t)swap < next_poll) {
         return;
@@ -2997,7 +2993,6 @@ void hle_draw_psframe_poll(uint64_t swap)
         hle_log("hakuX-hle-pipe", "psframe armed for swap %llu (maxn %u)",
                 (unsigned long long)g_psf_frame, g_psf_maxn);
     }
-#endif
 }
 
 static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshKey *pk,
@@ -3562,7 +3557,6 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             const char *e = getenv("HAKUX_HLE_PSDBG");     /* debug: HlePshKey.debug */
             psdbg = e ? atoi(e) : 0;
         }
-#ifdef __ANDROID__
         {   /* on demand: debug.hakux.psdbg=<view> (0 = off) switches the combiner
              * debug view live; with pixhist.sh, a stage's value at a pixel. Polled
              * by program draws seen, not drawn: a view whose pipelines cannot be
@@ -3576,7 +3570,6 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                 }
             }
         }
-#endif
         k.pk.debug = psdbg;
         static int pbtint = -1;         /* debug: push-buffer runs' draws in magenta */
         if (pbtint < 0) {

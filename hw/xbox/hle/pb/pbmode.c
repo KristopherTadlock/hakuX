@@ -16,9 +16,6 @@
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/display.h"
 
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
-#endif
 
 /* The NV2A's channel-0 FIFO registers and its instance memory. */
 #define NV_PFIFO_RAMHT               0x002210u  /* base 8:4 (4 KiB units), size 17:16 */
@@ -408,14 +405,12 @@ static void pblog_poll(void)
         const char *e = getenv("HAKUX_HLE_PBLOG");
         g_pblog = e ? atoi(e) : 0;
     }
-#ifdef __ANDROID__
     static HleProp prop;
     static unsigned polls;
     char v[PROP_VALUE_MAX];
     if ((polls++ & 255) == 0 && hle_prop_new(&prop, "debug.hakux.pblog", v)) {
         g_pblog = atoi(v);
     }
-#endif
 }
 
 static inline unsigned pblog_left(void)
@@ -1592,7 +1587,6 @@ void hle_pb_diag(void)
         g_pb.dumped = true;                 /* once a run */
         hle_host_gpu_trace_dump("flip stall over 100 ms", g_pb.flip_mark);
     }
-#ifdef __ANDROID__
     {   /* debug: a new value of debug.hakux.pbtrace dumps the last GPU events */
         static HleProp prop;
         char v[PROP_VALUE_MAX];
@@ -1601,7 +1595,6 @@ void hle_pb_diag(void)
             hle_host_gpu_trace_dump("on demand", now > 2000 ? now - 2000 + 150 : 0);
         }
     }
-#endif
     static uint32_t prev[8][PB_METHODS];
     static uint64_t prev_words, prev_heads;
     static uint32_t prev_kicks;

@@ -18,10 +18,7 @@
 #include "hw/xbox/hle/vk/pipeasync.h"
 #include "hw/xbox/hle/vk/vkdev.h"
 
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
-#endif
 #ifdef __linux__
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -107,12 +104,10 @@ static int debug_switch(const char *env, const char *prop)
     if (e && *e) {
         return atoi(e) != 0;
     }
-#ifdef __ANDROID__
     char v[PROP_VALUE_MAX] = "";
     if (hle_prop_get(prop, v) > 0 && (v[0] == '0' || v[0] == '1')) {
         return v[0] == '1';
     }
-#endif
     return -1;
 }
 

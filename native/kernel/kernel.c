@@ -16,10 +16,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
-#endif
 
 static const NcKExport k_exports[] = {
 #define NC_KEXPORT(o, n, a, b) {o, n, a, b},
@@ -769,7 +766,6 @@ static void stats_tick(NcKernel *k)
     g_kcalls = g_sysops = 0;
     memset(g_sysop_kind, 0, sizeof(g_sysop_kind));
     memset(&g_nc_sched, 0, sizeof(g_nc_sched));
-#ifdef __ANDROID__
     /* On demand (the app has no timeout report): a new value in the property
      * debug.hakux.ncdump logs the last kernel calls and the guest threads. */
     static bool dump_seen;
@@ -793,7 +789,6 @@ static void stats_tick(NcKernel *k)
         nc_ps_debug_resume(k, (unsigned)atoi(v));
     }
     memcpy(resume_last, v, sizeof(resume_last));
-#endif
 }
 
 static unsigned recent_add(const NcThread *t, unsigned ordinal, uint32_t ret, const uint32_t *args)

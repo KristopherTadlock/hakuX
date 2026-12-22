@@ -4,9 +4,6 @@
  * READBACK with the front end's timeline value (spec §5.3, §5.10-5.12).
  */
 #include "hw/xbox/hle/base.h"
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
-#endif
 
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/prop.h"
@@ -985,7 +982,6 @@ static void rtd_extras(const char *v)
 
 static void rtd_poll(void)
 {
-#ifdef __ANDROID__
     if (g_back.st.swaps < g_rtd.poll) {
         return;
     }
@@ -996,7 +992,6 @@ static void rtd_poll(void)
         g_rtd.next = true;
         rtd_extras(v);
     }
-#endif
 }
 
 /* debug: HAKUX_HLE_RTDUMP_SWAPS=<first>[-<last>][+id,id...] dumps the frames
@@ -1150,7 +1145,6 @@ static struct {
 
 static void pix_poll(void)
 {
-#ifdef __ANDROID__
     if (g_back.st.swaps < g_pix.poll) {
         return;
     }
@@ -1173,7 +1167,6 @@ static void pix_poll(void)
             g_pix.next = true;
         }
     }
-#endif
 }
 
 /* After a draw (c) or a clear (c NULL) of the pixel history's frame. */
@@ -1913,7 +1906,6 @@ static void cmd_swap(const HleCmdSwap *c)
  * (hle_vk_lose) as a driver fault would: the game stops, the app says so */
 static void back_props_poll(uint64_t swap)
 {
-#ifdef __ANDROID__
     static int64_t next_poll;
     static HleProp log_prop, lose_prop;
     if ((int64_t)swap < next_poll) {
@@ -1969,7 +1961,6 @@ static void back_props_poll(uint64_t swap)
                 cut == 3 ? "the passes alone" :
                 cut == 4 ? "3-vertex draws scissored to a pixel" : "none");
     }
-#endif
 }
 
 static void cmd_swap_present(const HleCmdSwap *c)

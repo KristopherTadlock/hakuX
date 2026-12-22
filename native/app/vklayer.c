@@ -20,7 +20,6 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/system_properties.h>
 #include "hw/xbox/hle/prop.h"
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
