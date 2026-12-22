@@ -9,16 +9,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.ModCatalog
 import com.rfandango.haku_x.data.ModChoices
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.EmptyText
 import com.rfandango.haku_x.ui.common.Hint
 import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
 import com.rfandango.haku_x.ui.common.SwitchItem
+import com.rfandango.haku_x.ui.platform.LocalPlatform
 
 /**
  * One disc's mods and cheats (the repository's mods/ folder): each on or
@@ -27,9 +27,9 @@ import com.rfandango.haku_x.ui.common.SwitchItem
  */
 @Composable
 fun ModsScreen(gameKey: String, title: String, onBack: () -> Unit) {
-  val context = LocalContext.current
-  val game = remember(gameKey) { ModCatalog.load(context, gameKey) }
-  val choices = remember(gameKey) { ModChoices(context, gameKey) }
+  val platform = LocalPlatform.current
+  val game = remember(gameKey) { ModCatalog.load(platform, gameKey) }
+  val choices = remember(gameKey) { ModChoices(platform, gameKey) }
   val mods = remember(gameKey) { mutableStateMapOf<String, Boolean>().apply { game.mods.forEach { put(it.id, choices.mod(it.id)) } } }
   val cheats = remember(gameKey) {
     mutableStateMapOf<String, Boolean>().apply { game.cheats.forEach { put(it.name, choices.cheat(it.name)) } }

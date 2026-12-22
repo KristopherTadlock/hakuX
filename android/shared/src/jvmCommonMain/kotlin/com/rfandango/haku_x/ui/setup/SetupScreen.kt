@@ -1,8 +1,5 @@
 package com.rfandango.haku_x.ui.setup
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Button
@@ -16,15 +13,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
-import com.rfandango.haku_x.data.Storage
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.OnboardingCard
 import com.rfandango.haku_x.ui.common.OnboardingLead
 import com.rfandango.haku_x.ui.common.OnboardingPage
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.rememberFolderPicker
 
 /**
  * First run: the games folder, the one thing the native core needs (it boots
@@ -33,14 +30,14 @@ import com.rfandango.haku_x.ui.common.OnboardingPage
  */
 @Composable
 fun SetupScreen(onDone: () -> Unit) {
-  val context = LocalContext.current
-  val prefs = remember { AppPrefs(context) }
+  val platform = LocalPlatform.current
+  val prefs = remember { AppPrefs(platform) }
   var folder by remember { mutableStateOf(prefs.gamesFolderUri) }
-  val ready = remember(folder) { Storage.isFolderReady(context, folder) }
+  val ready = remember(folder) { platform.storage.isFolderReady(folder) }
 
-  val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+  val pickFolder = rememberFolderPicker { uri ->
     if (uri != null) {
-      Storage.persistPermission(context, uri)
+      platform.storage.persistPermission(uri)
       prefs.gamesFolderUri = uri
       folder = uri
     }
@@ -57,11 +54,11 @@ fun SetupScreen(onDone: () -> Unit) {
       Text(
         stringResource(
           R.string.setup_disc_value,
-          folder?.let { Storage.folderLabel(context, it) } ?: stringResource(R.string.setup_not_set),
+          folder?.let { platform.storage.folderLabel(it) } ?: stringResource(R.string.setup_not_set),
         ),
         style = MaterialTheme.typography.bodyMedium,
       )
-      OutlinedButton(onClick = { pickFolder.launch(folder) }) {
+      OutlinedButton(onClick = { pickFolder(folder) }) {
         Text(stringResource(R.string.setup_pick_disc))
       }
     }

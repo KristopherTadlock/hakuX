@@ -1,8 +1,5 @@
 package com.rfandango.haku_x.ui.controllers
 
-import android.content.Context
-import android.hardware.input.InputManager
-import android.view.InputDevice
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,31 +15,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.Controllers
 import com.rfandango.haku_x.data.PlayerSlot
+import com.rfandango.haku_x.platform.PadDevice
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.ChoiceDialog
 import com.rfandango.haku_x.ui.common.EmptyText
 import com.rfandango.haku_x.ui.common.Hint
 import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
+import com.rfandango.haku_x.ui.platform.LocalPlatform
 
 /** The connected controllers, kept current while the screen shows. */
 @Composable
-internal fun rememberControllers(): List<InputDevice> {
-  val context = LocalContext.current
-  var devices by remember { mutableStateOf(Controllers.connected()) }
-  DisposableEffect(Unit) {
-    val im = context.getSystemService(Context.INPUT_SERVICE) as InputManager
-    val l = object : InputManager.InputDeviceListener {
-      override fun onInputDeviceAdded(id: Int) { devices = Controllers.connected() }
-      override fun onInputDeviceRemoved(id: Int) { devices = Controllers.connected() }
-      override fun onInputDeviceChanged(id: Int) { devices = Controllers.connected() }
-    }
-    im.registerInputDeviceListener(l, null)
-    onDispose { im.unregisterInputDeviceListener(l) }
+internal fun rememberControllers(): List<PadDevice> {
+  val pads = LocalPlatform.current.pads
+  var devices by remember { mutableStateOf(pads.connected()) }
+  DisposableEffect(pads) {
+    val stop = pads.listen { devices = pads.connected() }
+    onDispose { stop() }
   }
   return devices
 }
@@ -54,13 +46,13 @@ internal fun rememberControllers(): List<InputDevice> {
  */
 @Composable
 fun ControllersScreen(onBack: () -> Unit, onMap: (deviceId: Int) -> Unit) {
-  val context = LocalContext.current
-  var config by remember { mutableStateOf(Controllers.load(context)) }
+  val platform = LocalPlatform.current
+  var config by remember { mutableStateOf(Controllers.load(platform)) }
   val devices = rememberControllers()
   var picking by remember { mutableStateOf<Int?>(null) }
 
   fun update(c: Controllers.Config) {
-    Controllers.save(context, c)
+    Controllers.save(platform, c)
     config = c
   }
 
@@ -93,13 +85,13 @@ fun ControllersScreen(onBack: () -> Unit, onMap: (deviceId: Int) -> Unit) {
         val player = assigned[d.id]
         val mapping = when {
           config.hasUnitProfile(d) -> stringResource(R.string.controllers_map_unit)
-          config.profiles.containsKey(Controllers.modelKey(d)) -> stringResource(R.string.controllers_map_model)
+          config.profiles.containsKey(d.modelKey) -> stringResource(R.string.controllers_map_model)
           else -> stringResource(R.string.controllers_map_default)
         }
         val playing = player?.let { stringResource(R.string.controllers_player, it + 1) }
           ?: stringResource(R.string.controllers_not_playing)
         ListItem(
-          headlineContent = { Text(d.name ?: "?") },
+          headlineContent = { Text(d.name.ifEmpty { "?" }) },
           supportingContent = { Text("$playing · $mapping") },
           modifier = Modifier.clickable { onMap(d.id) },
         )
@@ -109,7 +101,7 @@ fun ControllersScreen(onBack: () -> Unit, onMap: (deviceId: Int) -> Unit) {
 
   picking?.let { p ->
     val options = mutableListOf<Pair<PlayerSlot, String>>(PlayerSlot() to stringResource(R.string.controllers_auto))
-    for (d in devices) options += PlayerSlot(PlayerSlot.DEVICE, Controllers.unitKey(d), d.name ?: "") to (d.name ?: "?")
+    for (d in devices) options += PlayerSlot(PlayerSlot.DEVICE, d.unitKey, d.name) to (d.name.ifEmpty { "?" })
     val cur = config.slots[p]
     if (cur.mode == PlayerSlot.DEVICE && options.none { it.first.key == cur.key }) {
       options += cur to stringResource(R.string.controllers_not_connected, cur.name)

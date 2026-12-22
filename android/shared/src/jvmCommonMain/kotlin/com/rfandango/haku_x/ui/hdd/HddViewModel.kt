@@ -1,10 +1,7 @@
 package com.rfandango.haku_x.ui.hdd
 
-import android.app.Application
-import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.PreviousVersion
 import com.rfandango.haku_x.data.hdd.Backup
@@ -16,6 +13,8 @@ import com.rfandango.haku_x.data.hdd.LibraryKeys
 import com.rfandango.haku_x.data.hdd.SaveArchive
 import com.rfandango.haku_x.data.hdd.SaveResigner
 import com.rfandango.haku_x.data.hdd.XboxHdd
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.res.R
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -27,9 +26,9 @@ import kotlinx.coroutines.withContext
 
 /** The hard disk screen's state: what the disk holds, the console files a console's or xemu's data
  *  comes in with, a long job (image import, backup, restore), and a notice to show. */
-class HddViewModel(app: Application) : AndroidViewModel(app) {
-  val store = HddStore(app)
-  private val console = ConsoleFiles(app)
+class HddViewModel(private val platform: AppPlatform) : ViewModel() {
+  val store = HddStore(platform)
+  private val console = ConsoleFiles(platform)
 
   data class Contents(
     val usage: HddStore.Usage? = null,
@@ -73,7 +72,7 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
    * A save import waiting for the user's yes: the zip and what it holds. foreign: not a hakuX zip (a
    * console's or xemu's), its saves to re-sign; canResign: the console files give the keys for it.
    */
-  class SaveImport(val uri: Uri, val plan: SaveArchive.Plan, val canResign: Boolean) {
+  class SaveImport(val uri: String, val plan: SaveArchive.Plan, val canResign: Boolean) {
     val foreign get() = plan.kind == null
   }
 
@@ -81,7 +80,7 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
   val saveImport: StateFlow<SaveImport?> = _saveImport
 
   /** A restore waiting for the user's yes: the backup and its marker. */
-  class Restore(val uri: Uri, val info: Backup.Info)
+  class Restore(val uri: String, val info: Backup.Info)
 
   private val _restore = MutableStateFlow<Restore?>(null)
   val restore: StateFlow<Restore?> = _restore
@@ -117,18 +116,17 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
    * An Xbox disk image (raw or qcow2) at uri imported over the native core's disk, its saves re-signed
    * for hakuX with the keys the console files give (the image's console: its EEPROM).
    */
-  fun import(uri: Uri) {
+  fun import(uri: String) {
     if (_job.value?.finished == false) return
     _job.value = Job(Kind.IMAGE_IMPORT)
-    val app = getApplication<Application>()
     viewModelScope.launch {
       var report: SaveResigner.Report? = null
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          val resigner = console.resigner() ?: throw IOException(app.getString(R.string.hdd_console_needed))
-          val o = DiskImport.open(app, null, uri) { image ->
-            DiskImport.run(app, image, resigner, { d, t, w -> _job.update { it?.copy(done = d, total = t, what = w) } }) {
-              _job.update { it?.copy(what = app.getString(R.string.hdd_resigning)) }
+          val resigner = console.resigner() ?: throw IOException(platform.getString(R.string.hdd_console_needed))
+          val o = DiskImport.open(platform, null, uri) { image ->
+            DiskImport.run(platform, image, resigner, { d, t, w -> _job.update { it?.copy(done = d, total = t, what = w) } }) {
+              _job.update { it?.copy(what = platform.getString(R.string.hdd_resigning)) }
             }
           }
           report = o.resign
@@ -141,14 +139,13 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   /** The dashboard's files from the zip at uri into C: (Dashboard.install). */
-  fun installDashboard(uri: Uri) {
+  fun installDashboard(uri: String) {
     if (_job.value?.finished == false) return
     _job.value = Job(Kind.DASHBOARD)
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          Dashboard.install({ app.contentResolver.openInputStream(uri)!! }, store.root) { d, t, w ->
+          Dashboard.install({ platform.storage.input(uri) }, store.root) { d, t, w ->
             _job.update { it?.copy(done = d, total = t, what = w) }
           }
         }
@@ -159,26 +156,24 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   /** A console file (MCPX boot ROM, BIOS, EEPROM) picked by the user. */
-  fun setConsoleFile(kind: ConsoleFiles.Kind, uri: Uri) {
-    val app = getApplication<Application>()
+  fun setConsoleFile(kind: ConsoleFiles.Kind, uri: String) {
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
-        runCatching { app.contentResolver.openInputStream(uri)!!.use { console.set(kind, it) } }
+        runCatching { platform.storage.input(uri).use { console.set(kind, it) } }
       }
-      r.exceptionOrNull()?.let { _notice.value = app.getString(R.string.hdd_console_bad, message(it)) }
+      r.exceptionOrNull()?.let { _notice.value = platform.getString(R.string.hdd_console_bad, message(it)) }
       refresh()
     }
   }
 
   /** Everything the native core keeps of the console backed up into uri (Backup). */
-  fun backup(uri: Uri, states: Boolean, caches: Boolean) {
+  fun backup(uri: String, states: Boolean, caches: Boolean) {
     if (_job.value?.finished == false) return
     _job.value = Job(Kind.BACKUP)
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          app.contentResolver.openOutputStream(uri, "wt")!!.use { out ->
+          platform.storage.output(uri).use { out ->
             Backup.write(out, store.native, states, caches) { d, t, w -> _job.update { it?.copy(done = d, total = t, what = w) } }
           }
         }
@@ -188,14 +183,13 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   /** A backup at uri read for its marker; the screen asks before restore() puts it in place. */
-  fun planRestore(uri: Uri) {
-    val app = getApplication<Application>()
+  fun planRestore(uri: String) {
     viewModelScope.launch {
       val info = withContext(Dispatchers.IO) {
-        runCatching { app.contentResolver.openInputStream(uri)!!.use { Backup.info(it) } }.getOrNull()
+        runCatching { platform.storage.input(uri).use { Backup.info(it) } }.getOrNull()
       }
       if (info?.kind == "backup") _restore.value = Restore(uri, info)
-      else _notice.value = app.getString(R.string.hdd_backup_not)
+      else _notice.value = platform.getString(R.string.hdd_backup_not)
     }
   }
 
@@ -204,12 +198,11 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
     _restore.value = null
     if (_job.value?.finished == false) return
     _job.value = Job(Kind.RESTORE)
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          val size = runCatching { app.contentResolver.openAssetFileDescriptor(s.uri, "r")!!.use { it.length } }.getOrDefault(-1L)
-          app.contentResolver.openInputStream(s.uri)!!.use { input ->
+          val size = platform.storage.length(s.uri)
+          platform.storage.input(s.uri).use { input ->
             Backup.restore(input, size, store.native) { d, t, w -> _job.update { it?.copy(done = d, total = t, what = w) } }
           }
         }
@@ -227,39 +220,37 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
    * Game saves exported into uri as a zip (SaveArchive): which = "" for every title's, a title id for
    * that title's, "<title id>/<save folder>" for one save.
    */
-  fun exportSaves(uri: Uri, which: String) {
+  fun exportSaves(uri: String, which: String) {
     val id = which.substringBefore('/')
     val save = which.substringAfter('/', "")
     val picks = _contents.value.saves.filter { which.isEmpty() || it.id == id }.map { t ->
       SaveArchive.Pick(t.dir, if (save.isEmpty()) null else t.saves.filter { it.dir.name == save }.map { it.dir })
     }
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
-        runCatching { app.contentResolver.openOutputStream(uri, "wt")!!.use { SaveArchive.write(it, picks) } }
+        runCatching { platform.storage.output(uri).use { SaveArchive.write(it, picks) } }
       }
       _notice.value = r.fold(
-        { app.resources.getQuantityString(R.plurals.hdd_saves_exported, it, it) },
-        { app.getString(R.string.hdd_saves_export_failed, message(it)) },
+        { platform.getQuantityString(R.plurals.hdd_saves_exported, it, it) },
+        { platform.getString(R.string.hdd_saves_export_failed, message(it)) },
       )
     }
   }
 
   /** A zip of saves at uri read for what it holds; the screen asks before importSaves() writes it. */
-  fun planSaveImport(uri: Uri) {
-    val app = getApplication<Application>()
+  fun planSaveImport(uri: String) {
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          app.contentResolver.openInputStream(uri)!!.use { SaveArchive.plan(it, partition1()) } to console.status().ready
+          platform.storage.input(uri).use { SaveArchive.plan(it, partition1()) } to console.status().ready
         }
       }
       r.fold(
         { (p, keys) ->
-          if (p.files == 0) _notice.value = app.getString(R.string.hdd_saves_import_none)
+          if (p.files == 0) _notice.value = platform.getString(R.string.hdd_saves_import_none)
           else _saveImport.value = SaveImport(uri, p, keys)
         },
-        { _notice.value = app.getString(R.string.hdd_saves_import_failed, message(it)) },
+        { _notice.value = platform.getString(R.string.hdd_saves_import_failed, message(it)) },
       )
     }
   }
@@ -267,18 +258,17 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
   fun importSaves() {
     val s = _saveImport.value ?: return
     _saveImport.value = null
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
           val e = partition1()
-          val res = app.contentResolver.openInputStream(s.uri)!!.use { SaveArchive.extract(it, e) }
+          val res = platform.storage.input(s.uri).use { SaveArchive.extract(it, e) }
           // a console's or xemu's saves: re-signed for hakuX, the files written only
           val rep = if (!s.foreign) null else console.resigner()?.let { rs ->
             val ids = res.written.mapNotNull { f ->
               f.relativeTo(e).path.replace('\\', '/').split('/').getOrNull(1)?.toLongOrNull(16)
             }.toSet()
-            rs.resign(e, res.written, LibraryKeys.load(app, ids)::get)
+            rs.resign(e, res.written, LibraryKeys.load(platform, ids)::get)
           }
           res to rep
         }
@@ -286,14 +276,14 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
       _notice.value = r.fold(
         { (res, rep) ->
           buildString {
-            append(app.resources.getQuantityString(R.plurals.hdd_saves_imported, res.files, res.files))
+            append(platform.getQuantityString(R.plurals.hdd_saves_imported, res.files, res.files))
             if (rep != null) {
-              append(' ').append(app.resources.getQuantityString(R.plurals.hdd_resigned, rep.resigned, rep.resigned))
-              if (rep.noKey.isNotEmpty()) append(' ').append(app.getString(R.string.hdd_resign_nokey, titleNames(rep.noKey)))
+              append(' ').append(platform.getQuantityString(R.plurals.hdd_resigned, rep.resigned, rep.resigned))
+              if (rep.noKey.isNotEmpty()) append(' ').append(platform.getString(R.string.hdd_resign_nokey, titleNames(rep.noKey)))
             }
           }
         },
-        { app.getString(R.string.hdd_saves_import_failed, message(it)) },
+        { platform.getString(R.string.hdd_saves_import_failed, message(it)) },
       )
       refresh()
     }
@@ -305,8 +295,7 @@ class HddViewModel(app: Application) : AndroidViewModel(app) {
 
   /** The xemu-based release's disk image, once its data came over (PreviousVersion). */
   private fun previousImage(): File? {
-    val app = getApplication<Application>()
-    return if (AppPrefs(app).previousMigrated) PreviousVersion(app).leftoverImage() else null
+    return if (AppPrefs(platform).previousMigrated) PreviousVersion(platform).leftoverImage() else null
   }
 
   fun deletePreviousImage() = io { previousImage()?.delete() }

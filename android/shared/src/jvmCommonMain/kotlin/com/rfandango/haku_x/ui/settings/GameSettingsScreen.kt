@@ -17,17 +17,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import com.rfandango.haku_x.BuildConfig
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.GameOverrides
 import com.rfandango.haku_x.data.GameSetting
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.ChoiceDialog
 import com.rfandango.haku_x.ui.common.Hint
 import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
+import com.rfandango.haku_x.ui.platform.LocalPlatform
 
 /** A setting a game can override: its values (as stored) and how they read. */
 private class Overridable(
@@ -56,12 +55,9 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
     Overridable(GameSetting.ASYNC_SHADERS, R.string.settings_async_shaders, ON_OFF, { it.asyncShaders.toString() }, { onOff(it) }),
     Overridable(GameSetting.PREBUILD_SHADERS, R.string.settings_prebuild_shaders, ON_OFF, { it.prebuildShaders.toString() }, { onOff(it) }),
   ),
-  R.string.settings_section_console to listOfNotNull(
+  R.string.settings_section_console to listOf(
     Overridable(GameSetting.LANGUAGE, R.string.settings_language, LANGUAGES, { it.language }, { languageLabel(it) }),
-    // debug builds only: elsewhere always on (RunSettings.consoleTiming)
-    if (BuildConfig.DEBUG) {
-      Overridable(GameSetting.CONSOLE_TIMING, R.string.settings_console_timing, ON_OFF, { it.consoleTiming.toString() }, { onOff(it) })
-    } else null,
+    Overridable(GameSetting.CONSOLE_TIMING, R.string.settings_console_timing, ON_OFF, { it.consoleTiming.toString() }, { onOff(it) }),
   ),
   R.string.settings_section_console_video to listOf(
     Overridable(GameSetting.SCREEN_FORMAT, R.string.settings_screen_format, FORMATS, { it.screenFormat }, { stringResource(formatLabel(it)) }),
@@ -76,9 +72,9 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
 /** One game's settings: each follows the app's until the game overrides it. */
 @Composable
 fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
-  val context = LocalContext.current
-  val prefs = remember { AppPrefs(context) }
-  val overrides = remember(gameKey) { GameOverrides(context, gameKey) }
+  val platform = LocalPlatform.current
+  val prefs = remember { AppPrefs(platform) }
+  val overrides = remember(gameKey) { GameOverrides(platform, gameKey) }
   val values = remember(gameKey) {
     mutableStateMapOf<GameSetting, String?>().apply { GameSetting.entries.forEach { put(it, overrides[it]) } }
   }
@@ -103,6 +99,8 @@ fun GameSettingsScreen(gameKey: String, title: String, onBack: () -> Unit) {
       for ((section, items) in SECTIONS) {
         Section(stringResource(section))
         for (item in items) {
+          // debug builds only: elsewhere always on (RunSettings.consoleTiming)
+          if (item.setting == GameSetting.CONSOLE_TIMING && !platform.build.debug) continue
           val own = values[item.setting]
           ListItem(
             headlineContent = { Text(stringResource(item.title)) },

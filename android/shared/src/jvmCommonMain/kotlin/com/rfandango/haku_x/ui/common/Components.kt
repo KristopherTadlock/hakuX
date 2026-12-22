@@ -1,5 +1,6 @@
 package com.rfandango.haku_x.ui.common
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,18 +45,20 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalInputModeManager
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.rfandango.haku_x.R
+import androidx.compose.ui.window.DialogProperties
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.platform.FocusLayer
+import com.rfandango.haku_x.ui.platform.keysInUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -215,13 +218,49 @@ fun DeleteButton(onClick: () -> Unit, enabled: Boolean = true, description: Stri
 @Composable
 fun rememberFocusOnShow(): FocusRequester {
   val requester = remember { FocusRequester() }
-  val keys = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+  val keys = keysInUse()
   LaunchedEffect(requester) {
-    // its element may not be there (no choice is the current one)
-    if (keys) runCatching { requester.requestFocus() }
+    if (!keys) return@LaunchedEffect
+    // its element may come a few frames later (a window of its own), or not be there at all (no choice is
+    // the current one)
+    repeat(FOCUS_TRIES) {
+      if (runCatching { requester.requestFocus() }.isSuccess) return@LaunchedEffect
+      withFrameNanos {}
+    }
   }
   return requester
 }
+
+private const val FOCUS_TRIES = 10
+
+/** Material's dialog, its focus known to the shell (FocusLayer). */
+@Composable
+fun AppDialog(
+  onDismissRequest: () -> Unit,
+  confirmButton: @Composable () -> Unit,
+  dismissButton: (@Composable () -> Unit)? = null,
+  title: (@Composable () -> Unit)? = null,
+  text: (@Composable () -> Unit)? = null,
+  properties: DialogProperties = DialogProperties(),
+) = AlertDialog(
+  onDismissRequest = onDismissRequest,
+  confirmButton = {
+    FocusLayer()
+    confirmButton()
+  },
+  dismissButton = dismissButton,
+  title = title,
+  text = text,
+  properties = properties,
+)
+
+/** Material's menu, likewise. */
+@Composable
+fun AppMenu(expanded: Boolean, onDismissRequest: () -> Unit, content: @Composable ColumnScope.() -> Unit) =
+  DropdownMenu(expanded = expanded, onDismissRequest = onDismissRequest) {
+    FocusLayer()
+    content()
+  }
 
 /** A choice of one, as radio buttons (the current one focused for a controller). */
 @Composable
@@ -233,7 +272,7 @@ fun <T> ChoiceDialog(
   onDismiss: () -> Unit,
 ) {
   val shown = rememberFocusOnShow()
-  AlertDialog(
+  AppDialog(
     onDismissRequest = onDismiss,
     title = { Text(title) },
     text = {
@@ -254,7 +293,7 @@ fun <T> ChoiceDialog(
       }
     },
     confirmButton = {},
-    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
   )
 }
 
@@ -270,10 +309,10 @@ fun ConfirmDialog(
   confirm: String,
   onConfirm: () -> Unit,
   onDismiss: () -> Unit,
-  dismiss: String = stringResource(android.R.string.cancel),
+  dismiss: String = stringResource(R.string.common_cancel),
 ) {
   val shown = rememberFocusOnShow()
-  AlertDialog(
+  AppDialog(
     onDismissRequest = onDismiss,
     title = { Text(title) },
     text = { Text(text) },

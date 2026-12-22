@@ -1,9 +1,5 @@
 package com.rfandango.haku_x.ui.insignia
 
-import android.net.Uri
-import android.text.format.Formatter
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -32,16 +28,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.Insignia
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.CheckItem
 import com.rfandango.haku_x.ui.common.OnboardingCard
 import com.rfandango.haku_x.ui.common.OnboardingLead
@@ -49,6 +44,9 @@ import com.rfandango.haku_x.ui.common.OnboardingNote
 import com.rfandango.haku_x.ui.common.ProgressBlock
 import com.rfandango.haku_x.ui.common.SubScreen
 import com.rfandango.haku_x.ui.common.fractionOf
+import com.rfandango.haku_x.ui.platform.FileKind
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.rememberFilePicker
 
 private enum class Step(val title: Int) {
   INTRO(R.string.insignia_step_intro),
@@ -79,10 +77,10 @@ private fun firstStep(s: InsigniaStatus): Step {
 fun InsigniaWizard(
   onBack: () -> Unit,
   onLaunchDashboard: () -> Unit,
-  onLaunchSetup: (Uri) -> Unit,
-  vm: InsigniaViewModel = viewModel(),
+  onLaunchSetup: (String) -> Unit,
+  vm: InsigniaViewModel = LocalPlatform.current.let { platform -> viewModel { InsigniaViewModel(platform) } },
 ) {
-  val context = LocalContext.current
+  val platform = LocalPlatform.current
   val status by vm.status.collectAsStateWithLifecycle()
   var step by rememberSaveable { mutableIntStateOf(firstStep(vm.status.value).ordinal) }
   LifecycleResumeEffect(Unit) {
@@ -91,9 +89,9 @@ fun InsigniaWizard(
   }
   val current = Step.entries[step]
   /* the wizard opens again once the game it starts closes */
-  val resume = { AppPrefs(context).insigniaWizardResume = true }
+  val resume = { AppPrefs(platform).insigniaWizardResume = true }
   val launchDashboard = { resume(); onLaunchDashboard() }
-  val launchSetup = { uri: Uri -> resume(); onLaunchSetup(uri) }
+  val launchSetup = { uri: String -> resume(); onLaunchSetup(uri) }
 
   SubScreen(
     title = stringResource(R.string.insignia_title),
@@ -153,12 +151,12 @@ private fun StepState(done: Boolean, doneText: String, todoText: String) {
 
 @Composable
 private fun JobBlock(job: WizardJob) {
-  val context = LocalContext.current
+  val platform = LocalPlatform.current
   when {
     job.error != null -> Text(stringResource(R.string.insignia_job_failed, job.error), color = MaterialTheme.colorScheme.error)
     !job.finished -> ProgressBlock(
       fractionOf(job.done, job.total),
-      job.what.ifEmpty { Formatter.formatShortFileSize(context, job.done) },
+      job.what.ifEmpty { platform.formats.size(job.done) },
     )
   }
 }
@@ -185,14 +183,13 @@ private fun ColumnScope.ConnectionStep(s: InsigniaStatus, vm: InsigniaViewModel)
 @Composable
 private fun ColumnScope.DashboardStep(s: InsigniaStatus, vm: InsigniaViewModel) {
   val job by vm.dashboardJob.collectAsStateWithLifecycle()
-  val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val choose = rememberFilePicker(FileKind.ZIP) { uri ->
     if (uri != null) vm.installDashboard(uri)
   }
   OnboardingLead(stringResource(R.string.insignia_dashboard))
   StepState(s.dashboard, stringResource(R.string.insignia_dashboard_done), stringResource(R.string.insignia_dashboard_todo))
   job?.let { JobBlock(it) }
   if (job?.finished != false) {
-    val choose = { pick.launch(arrayOf("application/zip", "application/x-zip-compressed")) }
     if (s.dashboard) {
       OutlinedButton(onClick = choose) { Text(stringResource(R.string.insignia_dashboard_again)) }
     } else {
@@ -202,12 +199,12 @@ private fun ColumnScope.DashboardStep(s: InsigniaStatus, vm: InsigniaViewModel) 
 }
 
 @Composable
-private fun ColumnScope.RegisterStep(s: InsigniaStatus, vm: InsigniaViewModel, launchSetup: (Uri) -> Unit) {
-  val context = LocalContext.current
+private fun ColumnScope.RegisterStep(s: InsigniaStatus, vm: InsigniaViewModel, launchSetup: (String) -> Unit) {
+  val platform = LocalPlatform.current
   val uri = LocalUriHandler.current
   val download by vm.downloadJob.collectAsStateWithLifecycle()
-  val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-    if (uri != null) vm.chooseSetup(uri)
+  val pick = rememberFilePicker(FileKind.ANY) { file ->
+    if (file != null) vm.chooseSetup(file)
   }
   OnboardingLead(stringResource(R.string.insignia_register))
   OnboardingCard(stringResource(R.string.insignia_register_get)) {
@@ -216,7 +213,7 @@ private fun ColumnScope.RegisterStep(s: InsigniaStatus, vm: InsigniaViewModel, l
     if (download?.finished != false) {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = vm::downloadSetup) { Text(stringResource(R.string.insignia_register_download)) }
-        OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }) { Text(stringResource(R.string.insignia_register_choose)) }
+        OutlinedButton(onClick = pick) { Text(stringResource(R.string.insignia_register_choose)) }
       }
     }
     // the app's download failed: the browser's, then the ISO chosen
@@ -227,7 +224,7 @@ private fun ColumnScope.RegisterStep(s: InsigniaStatus, vm: InsigniaViewModel, l
   }
   OnboardingCard(stringResource(R.string.insignia_register_run)) {
     Text(stringResource(R.string.insignia_register_how))
-    Button(enabled = s.setup && s.network, onClick = { Insignia.setupUri(context)?.let(launchSetup) }) {
+    Button(enabled = s.setup && s.network, onClick = { Insignia.setupUri(platform)?.let(launchSetup) }) {
       Text(stringResource(R.string.insignia_register_start))
     }
     if (!s.network) OnboardingNote(stringResource(R.string.insignia_needs_connection))

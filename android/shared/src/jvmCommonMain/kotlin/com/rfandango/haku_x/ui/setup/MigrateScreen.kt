@@ -1,6 +1,5 @@
 package com.rfandango.haku_x.ui.setup
 
-import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Button
@@ -16,13 +15,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.rfandango.haku_x.R
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.pluralStringResource
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.CheckItem
 import com.rfandango.haku_x.ui.common.OnboardingCard
 import com.rfandango.haku_x.ui.common.OnboardingLead
@@ -30,6 +28,7 @@ import com.rfandango.haku_x.ui.common.OnboardingNote
 import com.rfandango.haku_x.ui.common.OnboardingPage
 import com.rfandango.haku_x.ui.common.ProgressBlock
 import com.rfandango.haku_x.ui.common.fractionOf
+import com.rfandango.haku_x.ui.platform.LocalPlatform
 
 /**
  * The first start after the update from the xemu-based release: what of its data comes along (the
@@ -37,11 +36,16 @@ import com.rfandango.haku_x.ui.common.fractionOf
  * into the native core's, its saves re-signed. Once, then the setup (no games folder) or the library.
  */
 @Composable
-fun MigrateScreen(onDone: () -> Unit, vm: MigrateViewModel = viewModel()) {
-  val context = LocalContext.current
+fun MigrateScreen(
+  onDone: () -> Unit,
+  /** The custom GPU driver installed (HostScreens), null where there are none. */
+  driverName: (() -> String?)?,
+  vm: MigrateViewModel = LocalPlatform.current.let { platform -> viewModel { MigrateViewModel(platform, driverName ?: { null }) } },
+) {
+  val platform = LocalPlatform.current
   val phase by vm.phase.collectAsStateWithLifecycle()
   var bringDisk by rememberSaveable { mutableStateOf(true) }
-  val size = { b: Long -> Formatter.formatShortFileSize(context, b) }
+  val size = { b: Long -> platform.formats.size(b) }
 
   // nothing of the previous release after all: on to the app
   LaunchedEffect(phase) {
@@ -76,9 +80,11 @@ fun MigrateScreen(onDone: () -> Unit, vm: MigrateViewModel = viewModel()) {
         OnboardingCard(stringResource(R.string.migrate_folder_title)) {
           Text(plan.folders.joinToString("\n").ifEmpty { stringResource(R.string.migrate_folder_lost) })
         }
-        OnboardingCard(stringResource(R.string.migrate_driver_title)) {
-          Text(plan.driver?.let { stringResource(R.string.migrate_driver_kept, it) }
-                 ?: stringResource(R.string.migrate_driver_system))
+        if (driverName != null) {
+          OnboardingCard(stringResource(R.string.migrate_driver_title)) {
+            Text(plan.driver?.let { stringResource(R.string.migrate_driver_kept, it) }
+                   ?: stringResource(R.string.migrate_driver_system))
+          }
         }
         OnboardingCard(stringResource(R.string.migrate_bios_title)) {
           Text(stringResource(R.string.migrate_bios_body))

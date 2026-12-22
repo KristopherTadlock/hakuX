@@ -1,13 +1,5 @@
 package com.rfandango.haku_x.ui.settings
 
-import android.app.DatePickerDialog
-import android.app.TimePickerDialog
-import android.content.Context
-import android.net.Uri
-import android.text.format.DateFormat
-import android.text.format.DateUtils
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,17 +21,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import com.rfandango.haku_x.BuildConfig
-import com.rfandango.haku_x.GpuDriverHelper
-import com.rfandango.haku_x.NativeCoreActivity
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
-import com.rfandango.haku_x.data.Logs
 import com.rfandango.haku_x.data.PreviousVersion
-import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.Updates
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.HostScreens
 import com.rfandango.haku_x.ui.common.ActionItem
 import com.rfandango.haku_x.ui.common.ChoiceDialog
 import com.rfandango.haku_x.ui.common.ConfirmDialog
@@ -49,37 +36,40 @@ import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
 import com.rfandango.haku_x.ui.common.SwitchItem
 import com.rfandango.haku_x.ui.common.notify
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.rememberClockPicker
+import com.rfandango.haku_x.ui.platform.rememberFolderPicker
 import com.rfandango.haku_x.ui.theme.AppTheme
-import com.rfandango.haku_x.ui.theme.appInDarkTheme
 import com.rfandango.haku_x.ui.update.UpdateDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Calendar
-import java.util.GregorianCalendar
 
 /** What the core reads at game start, plus the games folders the library scans. */
 @Composable
 fun SettingsScreen(
   onBack: () -> Unit,
-  onEditControls: () -> Unit,
+  /** The on-screen controls' editor; null: there are none. */
+  onEditControls: (() -> Unit)?,
   onControllers: () -> Unit,
   onHardDisk: () -> Unit,
   onGpuDriver: () -> Unit,
+  /** The custom GPU drivers (HostScreens); null: there are none. */
+  drivers: HostScreens?,
   /** The first-start screen again: the xemu-based release's data brought over. */
   onMigrate: () -> Unit,
   /** Insignia's setup wizard (Xbox Live). */
   onInsignia: () -> Unit,
 ) {
-  val context = LocalContext.current
-  val prefs = remember { AppPrefs(context) }
+  val platform = LocalPlatform.current
+  val prefs = remember { AppPrefs(platform) }
   // the xemu-based release left its data here: its migration can run again
-  val previous by produceState(false) { value = withContext(Dispatchers.IO) { PreviousVersion(context).find() != null } }
+  val previous by produceState(false) { value = withContext(Dispatchers.IO) { PreviousVersion(platform).find() != null } }
   val scope = rememberCoroutineScope()
 
   var folders by remember { mutableStateOf(prefs.gamesFolders) }
-  var replacing by remember { mutableStateOf<Uri?>(null) }     /* the folder a pick replaces; null: adds */
-  var removing by remember { mutableStateOf<Uri?>(null) }
+  var replacing by remember { mutableStateOf<String?>(null) }     /* the folder a pick replaces; null: adds */
+  var removing by remember { mutableStateOf<String?>(null) }
   var uncapped by remember { mutableStateOf(prefs.uncapped) }
   var asyncShaders by remember { mutableStateOf(prefs.asyncShaders) }
   var prebuildShaders by remember { mutableStateOf(prefs.prebuildShaders) }
@@ -106,35 +96,39 @@ fun SettingsScreen(
   var formatDialog by remember { mutableStateOf(false) }
   var cableDialog by remember { mutableStateOf(false) }
   var aspectDialog by remember { mutableStateOf(false) }
-  val driver = remember { driverLabel(context) }       /* read again when back from its screen */
+  val driver = remember { drivers?.driverLabel() }       /* read again when back from its screen */
   var scaleDialog by remember { mutableStateOf(false) }
   val theme by AppTheme.mode.collectAsState()
   var themeDialog by remember { mutableStateOf(false) }
-  val dark = appInDarkTheme()
+  val pickClock = rememberClockPicker {
+    clockOffset = it - System.currentTimeMillis()
+    prefs.clockOffset = clockOffset
+  }
 
-  val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+  val pickFolder = rememberFolderPicker { uri ->
     val old = replacing
     replacing = null
     if (uri != null) {
-      Storage.persistPermission(context, uri)
+      platform.storage.persistPermission(uri)
       prefs.gamesFolders = if (old != null) folders.map { if (it == old) uri else it } else folders + uri
       folders = prefs.gamesFolders
       if (old != null && old !in folders) {
-        Storage.releasePermission(context, old)
+        platform.storage.releasePermission(old)
       }
     }
   }
   val snackbar = remember { SnackbarHostState() }
-  /* The folder the logs' ZIP goes to (data/Logs.kt). */
-  val pickLogsFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-    if (uri != null) {
-      snackbar.notify(scope, context.getString(R.string.settings_export_logs_working))
+  /* The folder the logs' ZIP goes to (AppPlatform.logs). */
+  val pickLogsFolder = rememberFolderPicker { uri ->
+    val logs = platform.logs
+    if (uri != null && logs != null) {
+      snackbar.notify(scope, platform.getString(R.string.settings_export_logs_working))
       scope.launch {
-        val name = withContext(Dispatchers.IO) { Logs.export(context, uri) }
+        val name = withContext(Dispatchers.IO) { logs.export(uri) }
         snackbar.notify(
           scope,
-          if (name != null) context.getString(R.string.settings_export_logs_done, name)
-          else context.getString(R.string.settings_export_logs_failed),
+          if (name != null) platform.getString(R.string.settings_export_logs_done, name)
+          else platform.getString(R.string.settings_export_logs_failed),
         )
       }
     }
@@ -144,8 +138,8 @@ fun SettingsScreen(
       Section(stringResource(R.string.settings_section_games))
       for (f in folders) {
         ListItem(
-          headlineContent = { Text(Storage.folderLabel(context, f)) },
-          supportingContent = { Text(Storage.folderPlace(context, f)) },
+          headlineContent = { Text(platform.storage.folderLabel(f)) },
+          supportingContent = { Text(platform.storage.folderPlace(f)) },
           trailingContent = if (folders.size > 1) {
             { DeleteButton(onClick = { removing = f }, description = stringResource(R.string.settings_games_folder_remove)) }
           } else {
@@ -153,8 +147,15 @@ fun SettingsScreen(
           },
           modifier = Modifier.clickable {
             replacing = f
-            pickFolder.launch(f)
+            pickFolder(f)
           },
+        )
+      }
+      // the system's own (AppPlatform.providedGamesFolders): nothing here to change
+      for (f in prefs.allGamesFolders - folders.toSet()) {
+        ListItem(
+          headlineContent = { Text(platform.storage.folderLabel(f)) },
+          supportingContent = { Text(stringResource(R.string.settings_games_folder_provided, platform.storage.folderPlace(f))) },
         )
       }
       ActionItem(
@@ -163,15 +164,17 @@ fun SettingsScreen(
         icon = Icons.Filled.Add,
       ) {
         replacing = null
-        pickFolder.launch(folders.lastOrNull())
+        pickFolder(folders.lastOrNull())
       }
 
       Section(stringResource(R.string.settings_section_controls))
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_overlay)) },
-        supportingContent = { Text(stringResource(R.string.settings_overlay_desc)) },
-        modifier = Modifier.clickable(onClick = onEditControls),
-      )
+      if (onEditControls != null) {
+        ListItem(
+          headlineContent = { Text(stringResource(R.string.settings_overlay)) },
+          supportingContent = { Text(stringResource(R.string.settings_overlay_desc)) },
+          modifier = Modifier.clickable(onClick = onEditControls),
+        )
+      }
       ListItem(
         headlineContent = { Text(stringResource(R.string.controllers_title)) },
         supportingContent = { Text(stringResource(R.string.controllers_settings_desc)) },
@@ -204,7 +207,7 @@ fun SettingsScreen(
         checked = showFps,
         onChange = { showFps = it; prefs.showFps = it },
       )
-      if (BuildConfig.DEBUG) {
+      if (platform.build.debug) {
         SwitchItem(
           title = stringResource(R.string.settings_show_hitches),
           summary = stringResource(R.string.settings_show_hitches_desc),
@@ -240,7 +243,7 @@ fun SettingsScreen(
         supportingContent = { Text(clockLabel(clockOffset) + ". " + stringResource(R.string.settings_clock_desc)) },
         modifier = Modifier.clickable { clockDialog = true },
       )
-      if (BuildConfig.DEBUG) {
+      if (platform.build.debug) {
         SwitchItem(
           title = stringResource(R.string.settings_console_timing),
           summary = stringResource(R.string.settings_console_timing_desc) + " " +
@@ -331,49 +334,53 @@ fun SettingsScreen(
         checked = prebuildShaders,
         onChange = { prebuildShaders = it; prefs.prebuildShaders = it },
       )
-      // other drivers load on Qualcomm's GPU driver interface only (adrenotools): said, not offered, elsewhere
-      val customDrivers = remember { GpuDriverHelper.supportsCustomDriverLoading() }
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_gpu_driver_title)) },
-        supportingContent = { Text(driver) },
-        modifier = Modifier.clickable(enabled = customDrivers, onClick = onGpuDriver),
-      )
+      if (drivers != null && driver != null) {
+        ListItem(
+          headlineContent = { Text(stringResource(R.string.settings_gpu_driver_title)) },
+          supportingContent = { Text(driver) },
+          modifier = Modifier.clickable(enabled = drivers.customDrivers, onClick = onGpuDriver),
+        )
+      }
 
-      Section(stringResource(R.string.settings_section_updates))
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_update_check)) },
-        supportingContent = {
-          Text(
-            if (updateChecking) stringResource(R.string.settings_update_checking)
-            else stringResource(R.string.settings_update_check_desc, Updates.installedVersion(context))
-          )
-        },
-        modifier = Modifier.clickable(enabled = !updateChecking) {
-          updateChecking = true
-          scope.launch {
-            val found = runCatching { Updates.check(context) }
-            updateChecking = false
-            found.onSuccess { release ->
-              if (release != null) {
-                updateRelease = release
-              } else {
-                snackbar.notify(scope, context.getString(R.string.update_none, Updates.installedVersion(context)))
+      if (platform.updater != null) {
+        Section(stringResource(R.string.settings_section_updates))
+        ListItem(
+          headlineContent = { Text(stringResource(R.string.settings_update_check)) },
+          supportingContent = {
+            Text(
+              if (updateChecking) stringResource(R.string.settings_update_checking)
+              else stringResource(R.string.settings_update_check_desc, Updates.installedVersion(platform))
+            )
+          },
+          modifier = Modifier.clickable(enabled = !updateChecking) {
+            updateChecking = true
+            scope.launch {
+              val found = runCatching { Updates.check(platform) }
+              updateChecking = false
+              found.onSuccess { release ->
+                if (release != null) {
+                  updateRelease = release
+                } else {
+                  snackbar.notify(scope, platform.getString(R.string.update_none, Updates.installedVersion(platform)))
+                }
+              }.onFailure {
+                snackbar.notify(
+                  scope, platform.getString(R.string.update_check_failed, it.message ?: it.javaClass.simpleName),
+                )
               }
-            }.onFailure {
-              snackbar.notify(
-                scope, context.getString(R.string.update_check_failed, it.message ?: it.javaClass.simpleName),
-              )
             }
-          }
-        },
-      )
+          },
+        )
+      }
 
-      Section(stringResource(R.string.settings_section_logs))
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_export_logs)) },
-        supportingContent = { Text(stringResource(R.string.settings_export_logs_desc)) },
-        modifier = Modifier.clickable { pickLogsFolder.launch(null) },
-      )
+      if (platform.logs != null) {
+        Section(stringResource(R.string.settings_section_logs))
+        ListItem(
+          headlineContent = { Text(stringResource(R.string.settings_export_logs)) },
+          supportingContent = { Text(stringResource(R.string.settings_export_logs_desc)) },
+          modifier = Modifier.clickable { pickLogsFolder(null) },
+        )
+      }
     }
   }
 
@@ -396,10 +403,7 @@ fun SettingsScreen(
       onPick = { set ->
         clockDialog = false
         if (set) {
-          pickClock(context, dark, System.currentTimeMillis() + (clockOffset ?: 0L)) {
-            clockOffset = it - System.currentTimeMillis()
-            prefs.clockOffset = clockOffset
-          }
+          pickClock(System.currentTimeMillis() + (clockOffset ?: 0L))
         } else {
           clockOffset = null
           prefs.clockOffset = null
@@ -458,19 +462,19 @@ fun SettingsScreen(
       title = stringResource(R.string.settings_theme),
       options = THEMES.map { it to stringResource(themeLabel(it)) },
       current = theme,
-      onPick = { AppTheme.set(context, it); themeDialog = false },
+      onPick = { AppTheme.set(platform, it); themeDialog = false },
       onDismiss = { themeDialog = false },
     )
   }
   removing?.let { f ->
     ConfirmDialog(
       title = stringResource(R.string.settings_games_folder_remove),
-      text = stringResource(R.string.settings_games_folder_remove_text, Storage.folderPlace(context, f)),
+      text = stringResource(R.string.settings_games_folder_remove_text, platform.storage.folderPlace(f)),
       confirm = stringResource(R.string.settings_games_folder_remove_confirm),
       onConfirm = {
         prefs.gamesFolders = folders - f
         folders = prefs.gamesFolders
-        Storage.releasePermission(context, f)
+        platform.storage.releasePermission(f)
         removing = null
       },
       onDismiss = { removing = null },
@@ -495,7 +499,7 @@ internal fun scaleLabel(value: Int) = if (value == 1) stringResource(R.string.se
 
 internal val ASPECTS = listOf("auto", "4:3", "16:9", "stretch")
 
-internal val UPSCALERS = listOf(NativeCoreActivity.UPSCALE_BILINEAR, NativeCoreActivity.UPSCALE_SGSR)
+internal val UPSCALERS = listOf(AppPrefs.UPSCALE_BILINEAR, AppPrefs.UPSCALE_SGSR)
 internal val FORMATS = listOf(AppPrefs.FORMAT_NORMAL, AppPrefs.FORMAT_LETTERBOX, AppPrefs.FORMAT_WIDESCREEN)
 internal val CABLES = listOf(AppPrefs.AV_HDTV, AppPrefs.AV_STANDARD, AppPrefs.AV_SVIDEO)
 internal val LANGUAGES = listOf(AppPrefs.LANG_AUTO) + AppPrefs.XBOX_LANGUAGES
@@ -516,7 +520,7 @@ private val LANGUAGE_NAMES = mapOf(
 @Composable
 internal fun languageLabel(value: String) =
   if (value == AppPrefs.LANG_AUTO) {
-    stringResource(R.string.settings_language_auto, LANGUAGE_NAMES.getValue(AppPrefs.autoLanguage()))
+    stringResource(R.string.settings_language_auto, LANGUAGE_NAMES.getValue(AppPrefs.autoLanguage(LocalPlatform.current)))
   } else {
     LANGUAGE_NAMES[value] ?: value
   }
@@ -530,31 +534,9 @@ private fun clockLabel(offset: Long?) =
     val now = System.currentTimeMillis() + offset
     stringResource(
       R.string.settings_clock_set,
-      DateUtils.formatDateTime(
-        LocalContext.current, now,
-        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
-      ),
+      LocalPlatform.current.formats.dayAndTime(now, year = true),
     )
   }
-
-/**
- * The console's date (2001-2099), then its time, from the given moment (ms), in the phone's own
- * pickers (they fit a landscape screen), light or dark as the app is; onSet gets the moment picked.
- */
-private fun pickClock(context: Context, dark: Boolean, from: Long, onSet: (Long) -> Unit) {
-  val c = Calendar.getInstance().apply { timeInMillis = from }
-  val style = if (dark) R.style.Theme_HakuX_Picker_Dark else R.style.Theme_HakuX_Picker
-  val date = DatePickerDialog(context, style, { _, year, month, day ->
-    TimePickerDialog(context, style, { _, hour, minute ->
-      c.set(year, month, day, hour, minute, 0)
-      c.set(Calendar.MILLISECOND, 0)
-      onSet(c.timeInMillis)
-    }, c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE), DateFormat.is24HourFormat(context)).show()
-  }, c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
-  date.datePicker.minDate = GregorianCalendar(2001, Calendar.JANUARY, 1).timeInMillis
-  date.datePicker.maxDate = GregorianCalendar(2099, Calendar.DECEMBER, 31).timeInMillis
-  date.show()
-}
 
 internal fun formatLabel(value: String) = when (value) {
   AppPrefs.FORMAT_LETTERBOX -> R.string.settings_format_letterbox
@@ -569,7 +551,7 @@ internal fun cableLabel(value: String) = when (value) {
 }
 
 internal fun upscaleLabel(value: String) = when (value) {
-  NativeCoreActivity.UPSCALE_SGSR -> R.string.settings_upscale_sgsr
+  AppPrefs.UPSCALE_SGSR -> R.string.settings_upscale_sgsr
   else -> R.string.settings_upscale_bilinear
 }
 
@@ -578,15 +560,4 @@ internal fun aspectLabel(value: String) = when (value) {
   "16:9" -> R.string.settings_aspect_16_9
   "stretch" -> R.string.settings_aspect_stretch
   else -> R.string.settings_aspect_auto
-}
-
-/** The driver in use, for the settings' GPU driver item (its version, when its package names one). */
-private fun driverLabel(context: android.content.Context): String {
-  GpuDriverHelper.init(context)
-  if (!GpuDriverHelper.supportsCustomDriverLoading()) {
-    return context.getString(R.string.settings_gpu_driver_not_supported)
-  }
-  val d = GpuDriverHelper.getActiveDriver() ?: return context.getString(R.string.settings_gpu_driver_system)
-  val name = d.name ?: context.getString(R.string.settings_gpu_driver_custom)
-  return d.driverVersion?.let { context.getString(R.string.settings_gpu_driver_active_version, name, it) } ?: name
 }

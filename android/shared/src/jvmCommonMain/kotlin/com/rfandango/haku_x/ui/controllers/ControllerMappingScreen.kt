@@ -1,10 +1,5 @@
 package com.rfandango.haku_x.ui.controllers
 
-import android.os.SystemClock
-import android.view.InputDevice
-import android.view.KeyEvent
-import android.view.MotionEvent
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,10 +34,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.Binding
 import com.rfandango.haku_x.data.Controllers
 import com.rfandango.haku_x.data.PadOut
@@ -50,14 +42,21 @@ import com.rfandango.haku_x.data.PadProfile
 import com.rfandango.haku_x.data.PadState
 import com.rfandango.haku_x.data.XInput
 import com.rfandango.haku_x.input.InputCapture
+import com.rfandango.haku_x.input.PadInput
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.ActionItem
 import com.rfandango.haku_x.ui.common.EmptyText
 import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
 import com.rfandango.haku_x.ui.common.SwitchItem
+import com.rfandango.haku_x.ui.platform.BackHandler
+import com.rfandango.haku_x.ui.platform.LocalPlatform
 import kotlinx.coroutines.delay
 
 private const val TEST_IDLE_MS = 4000L
+
+private fun nowMs() = System.nanoTime() / 1_000_000
 
 /** The Duke's inputs, as the screen names them. */
 private val INPUT_NAMES = mapOf(
@@ -79,16 +78,13 @@ private val INPUT_NAMES = mapOf(
  * pushes right or up). Of two axes moving together (a trigger reported as
  * LTRIGGER and BRAKE), the first in axis order.
  */
-private fun captured(e: android.view.InputEvent, input: XInput, rest: FloatArray): Binding? {
-  if (e is KeyEvent) {
-    if (input.stick || e.action != KeyEvent.ACTION_DOWN || e.repeatCount != 0) return null
-    return Binding.Key(e.keyCode)
-  }
-  if (e !is MotionEvent || e.actionMasked != MotionEvent.ACTION_MOVE) return null
+private fun captured(e: PadInput, input: XInput, rest: FloatArray): Binding? {
+  if (e is PadInput.Key) return if (input.stick || !e.down || e.repeat) null else Binding.Key(e.code)
+  val axis = (e as PadInput.Motion).axis
   var best = -1
   var delta = 0f
   for (a in rest.indices) {
-    val d = e.getAxisValue(a) - rest[a]
+    val d = axis(a) - rest[a]
     if (kotlin.math.abs(d) > kotlin.math.abs(delta)) {
       delta = d
       best = a
@@ -119,11 +115,11 @@ private fun describe(o: PadOut): String {
  */
 @Composable
 fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
-  val context = LocalContext.current
-  val device = InputDevice.getDevice(deviceId)
-  var config by remember { mutableStateOf(Controllers.load(context)) }
+  val platform = LocalPlatform.current
+  val device = rememberControllers().firstOrNull { it.id == deviceId }
+  var config by remember { mutableStateOf(Controllers.load(platform)) }
   var unit by remember { mutableStateOf(device != null && config.hasUnitProfile(device)) }
-  var profile by remember { mutableStateOf(device?.let { config.profileFor(it) } ?: Controllers.defaults(null)) }
+  var profile by remember { mutableStateOf(device?.let { config.profileFor(it) } ?: platform.pads.defaults()) }
   var capturing by remember { mutableStateOf<XInput?>(null) }
   var rest by remember { mutableStateOf(FloatArray(0)) }
   var live by remember { mutableStateOf("") }
@@ -135,33 +131,33 @@ fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
     val d = device ?: return
     val profiles = config.profiles.toMutableMap()
     val names = config.names.toMutableMap()
-    profiles.remove(Controllers.unitKey(d))
-    val key = if (ownUnit) Controllers.unitKey(d) else Controllers.modelKey(d)
+    profiles.remove(d.unitKey)
+    val key = if (ownUnit) d.unitKey else d.modelKey
     profiles[key] = p
-    names[key] = d.name ?: ""
+    names[key] = d.name
     config = config.copy(profiles = profiles, names = names)
-    Controllers.save(context, config)
+    Controllers.save(platform, config)
     profile = p
   }
 
   /* back to what the controller had: its model's buttons, or the defaults (not stored, so they stay current) */
   fun reset() {
     val d = device ?: return
-    val key = if (unit) Controllers.unitKey(d) else Controllers.modelKey(d)
+    val key = if (unit) d.unitKey else d.modelKey
     config = config.copy(profiles = config.profiles - key, names = config.names - key)
-    Controllers.save(context, config)
+    Controllers.save(platform, config)
     unit = config.hasUnitProfile(d)
     profile = config.profileFor(d)
   }
 
   DisposableEffect(deviceId) {
     InputCapture.listener = { e ->
-      if (e.deviceId != deviceId) {
+      if (e.pad != deviceId) {
         false
       } else {
         when (e) {
-          is KeyEvent -> pad.onKey(e)
-          is MotionEvent -> pad.onMotion(e)
+          is PadInput.Key -> pad.onKey(e.code, e.down)
+          is PadInput.Motion -> pad.onMotion(e.axis)
         }
         val input = capturing
         when {
@@ -175,7 +171,7 @@ fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
           testing -> {
             /* the test's too: else A would select (Android's fallback) and the sticks move the focus */
             live = describe(pad.compute(profile))
-            lastInput = SystemClock.uptimeMillis()
+            lastInput = nowMs()
             true
           }
           else -> false
@@ -189,7 +185,7 @@ fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
   LaunchedEffect(testing) {
     while (testing) {
       delay(500)
-      if (SystemClock.uptimeMillis() - lastInput > TEST_IDLE_MS) {
+      if (nowMs() - lastInput > TEST_IDLE_MS) {
         testing = false
         live = ""
       }
@@ -218,7 +214,7 @@ fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
           modifier = Modifier.clickable {
             testing = !testing
             live = ""
-            lastInput = SystemClock.uptimeMillis()
+            lastInput = nowMs()
           },
         )
         SwitchItem(
@@ -242,7 +238,7 @@ fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
           ListItem(
             headlineContent = { Text(stringResource(INPUT_NAMES.getValue(input))) },
             supportingContent = {
-              Text(binds.joinToString(" / ") { Controllers.label(it) }.ifEmpty { stringResource(R.string.controllers_unbound) })
+              Text(binds.joinToString(" / ") { platform.pads.label(it) }.ifEmpty { stringResource(R.string.controllers_unbound) })
             },
             modifier = Modifier.clickable {
               rest = pad.axes.copyOf()
@@ -294,7 +290,7 @@ fun ControllerMappingScreen(deviceId: Int, onBack: () -> Unit) {
               modifier = Modifier.padding(top = 16.dp, bottom = 24.dp),
             )
             Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              TextButton(onClick = { capturing = null }) { Text(stringResource(android.R.string.cancel)) }
+              TextButton(onClick = { capturing = null }) { Text(stringResource(R.string.common_cancel)) }
               TextButton(onClick = {
                 store(profile.copy(bind = profile.bind - input))
                 capturing = null

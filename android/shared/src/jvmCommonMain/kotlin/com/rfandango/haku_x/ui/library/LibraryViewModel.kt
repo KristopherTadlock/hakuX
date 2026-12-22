@@ -1,34 +1,30 @@
 package com.rfandango.haku_x.ui.library
 
-import android.app.Application
-import android.graphics.BitmapFactory
-import android.net.Uri
-import android.os.SystemClock
-import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.DiscInfo
 import com.rfandango.haku_x.data.DiscInfoCache
 import com.rfandango.haku_x.data.Game
 import com.rfandango.haku_x.data.GameScanner
-import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.XisoConverter
 import com.rfandango.haku_x.data.hdd.Dashboard
 import com.rfandango.haku_x.data.hdd.HddStore
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.platform.Log
+import com.rfandango.haku_x.ui.platform.decodeImage
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Locale
 
 /** The dashboard's install from the library: done of total bytes, what it is at; finished, with error or not. */
 data class DashboardInstall(
@@ -50,9 +46,9 @@ data class LibraryState(
   val games: List<Game> = emptyList(),
   val query: String = "",
   /** What the discs read so far say (ID, regions, icon), by the game's URI. */
-  val info: Map<Uri, DiscInfo> = emptyMap(),
+  val info: Map<String, DiscInfo> = emptyMap(),
   /** The discs' icons, decoded (LibraryViewModel.loadIcons), by the game's URI. */
-  val icons: Map<Uri, ImageBitmap> = emptyMap(),
+  val icons: Map<String, ImageBitmap> = emptyMap(),
   /** A conversion to XISO: asked, under way, or its outcome. */
   val conversion: Conversion? = null,
   /** The dashboard is on the hard disk's C: (Dashboard): its button starts it, else installs it. */
@@ -118,10 +114,10 @@ data class Conversion(
   enum class Phase { CONFIRM, RUNNING, DONE, FAILED }
 }
 
-class LibraryViewModel(app: Application) : AndroidViewModel(app) {
-  private val prefs = AppPrefs(app)
-  private val discInfo = DiscInfoCache(app)
-  private val hddRoot = HddStore(app).root
+class LibraryViewModel(private val platform: AppPlatform) : ViewModel() {
+  private val prefs = AppPrefs(platform)
+  private val discInfo = DiscInfoCache(platform)
+  private val hddRoot = HddStore(platform).root
   private var scanJob: Job? = null
 
   private val _state = MutableStateFlow(LibraryState())
@@ -133,21 +129,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
   /** Back on screen: the games folders may have changed in the settings, the dashboard come or gone (Hard disk). */
   fun onResume() {
-    if (prefs.gamesFolders != scannedFolders) {
+    if (prefs.allGamesFolders != scannedFolders) {
       refresh()
     }
     _state.update { it.copy(dashboard = Dashboard.installed(hddRoot)) }
   }
 
   /** The dashboard's files from the zip at uri onto C: (the library's dashboard button, none installed). */
-  fun installDashboard(uri: Uri) {
+  fun installDashboard(uri: String) {
     if (_state.value.dashboardInstall?.finished == false) return
     _state.update { it.copy(dashboardInstall = DashboardInstall()) }
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          Dashboard.install({ app.contentResolver.openInputStream(uri)!! }, hddRoot) { d, t, w ->
+          Dashboard.install({ platform.storage.input(uri) }, hddRoot) { d, t, w ->
             _state.update { s -> s.copy(dashboardInstall = s.dashboardInstall?.copy(done = d, total = t, what = w)) }
           }
         }
@@ -168,7 +163,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     if (_state.value.dashboardInstall?.finished == true) _state.update { it.copy(dashboardInstall = null) }
   }
 
-  private var scannedFolders: List<Uri> = emptyList()
+  private var scannedFolders: List<String> = emptyList()
 
   /**
    * Lists the games folders again, behind the loading dialog: no game shows
@@ -177,23 +172,22 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
    * out) is left out until it can.
    */
   fun refresh() {
-    val app = getApplication<Application>()
-    val folders = prefs.gamesFolders
+    val folders = prefs.allGamesFolders
     scannedFolders = folders
     scanJob?.cancel()
     scanJob = viewModelScope.launch {
       _state.update {
         it.copy(loading = true, toRead = 0, read = 0, games = emptyList(), info = emptyMap(), icons = emptyMap())
       }
-      val ready = withContext(Dispatchers.IO) { folders.filter { Storage.isFolderReady(app, it) } }
+      val ready = withContext(Dispatchers.IO) { folders.filter { platform.storage.isFolderReady(it) } }
       if (ready.isEmpty()) {
         _state.update { it.copy(folderReady = false, loading = false) }
         return@launch
       }
       _state.update { it.copy(folderReady = true) }
-      val t0 = SystemClock.elapsedRealtime()
-      val games = withContext(Dispatchers.IO) { GameScanner.scan(app, ready) }
-      Log.i("hakuX-library", "scan: ${games.size} games in ${ready.size} folders, ${SystemClock.elapsedRealtime() - t0} ms")
+      val t0 = System.nanoTime()
+      val games = withContext(Dispatchers.IO) { GameScanner.scan(platform, ready) }
+      Log.i("hakuX-library", "scan: ${games.size} games in ${ready.size} folders, ${(System.nanoTime() - t0) / 1_000_000} ms")
       val info = withContext(Dispatchers.IO) {
         games.mapNotNull { g -> discInfo.cached(g)?.let { g.uri to it } }.toMap(HashMap())
       }
@@ -242,7 +236,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
   fun startConversion() {
     val c = _state.value.conversion?.takeIf { it.phase == Conversion.Phase.CONFIRM } ?: return
     val folder = c.game.folder
-    val app = getApplication<Application>()
     val info = _state.value.info[c.game.uri]
     cancelConversion = false
     _state.update { it.copy(conversion = c.copy(phase = Conversion.Phase.RUNNING)) }
@@ -251,9 +244,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         val context = currentCoroutineContext()
         var shown = 0L
         XisoConverter.convert(
-          app, folder, c.game,
+          platform, folder, c.game,
           progress = { done, total ->
-            val now = SystemClock.uptimeMillis()
+            val now = System.nanoTime() / 1_000_000
             if (now - shown >= 250 || done == total) {
               shown = now
               _state.update { s -> s.copy(conversion = s.conversion?.copy(done = done, total = total)) }
@@ -268,7 +261,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) {
               val dir = c.game.relativePath.substringBeforeLast('/', "")
               val path = if (dir.isEmpty()) c.output else "$dir/${c.output}"
-              discInfo.converted(c.game, info, Game(c.game.title, result.xiso.uri, path, result.xiso.length(), folder))
+              discInfo.converted(c.game, info, Game(c.game.title, result.xiso.uri, path, result.xiso.length, folder))
             }
           }
           _state.update {
@@ -294,12 +287,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
    * main thread as each one composed, was part of what made fast scrolls
    * stutter. Blocking.
    */
-  private fun loadIcons(info: Map<Uri, DiscInfo>): Map<Uri, ImageBitmap> {
-    val icons = HashMap<Uri, ImageBitmap>()
+  private fun loadIcons(info: Map<String, DiscInfo>): Map<String, ImageBitmap> {
+    val icons = HashMap<String, ImageBitmap>()
     for ((uri, disc) in info) {
-      val bitmap = disc.icon?.let { BitmapFactory.decodeFile(it.path) } ?: continue
+      val bitmap = disc.icon?.let { decodeImage(it) } ?: continue
       bitmap.prepareToDraw()
-      icons[uri] = bitmap.asImageBitmap()
+      icons[uri] = bitmap
     }
     return icons
   }

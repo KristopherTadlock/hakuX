@@ -2,7 +2,6 @@ package com.rfandango.haku_x.ui.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -13,14 +12,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.common.AppDialog
 import com.rfandango.haku_x.ui.common.ChoiceDialog
 import com.rfandango.haku_x.ui.common.Hint
 import com.rfandango.haku_x.ui.common.Section
+import com.rfandango.haku_x.ui.platform.upDownLeave
 
 /**
  * The console's network (native/net): off; Xbox Live through Insignia (the Internet through NAT, its DNS
@@ -141,19 +142,20 @@ private fun modeLabel(value: String) = when (value) {
 @Composable
 private fun TextDialog(title: String, hint: String, value: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
   var text by remember { mutableStateOf(value) }
-  AlertDialog(
+  AppDialog(
     onDismissRequest = onDismiss,
     title = { Text(title) },
     text = {
       OutlinedTextField(
         value = text,
         onValueChange = { text = it },
+        modifier = Modifier.upDownLeave(),
         singleLine = true,
         placeholder = { Text(hint) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
       )
     },
-    confirmButton = { TextButton(onClick = { onDone(text) }) { Text(stringResource(android.R.string.ok)) } },
-    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+    confirmButton = { TextButton(onClick = { onDone(text) }) { Text(stringResource(R.string.common_ok)) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
   )
 }

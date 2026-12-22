@@ -1,14 +1,12 @@
 package com.rfandango.haku_x.ui.insignia
 
-import android.app.Application
-import android.net.Uri
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.Insignia
-import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.hdd.Dashboard
 import com.rfandango.haku_x.data.hdd.HddStore
+import com.rfandango.haku_x.platform.AppPlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,9 +38,9 @@ data class WizardJob(
 )
 
 /** Insignia's setup wizard: its steps' state and its jobs. */
-class InsigniaViewModel(app: Application) : AndroidViewModel(app) {
-  private val prefs = AppPrefs(app)
-  private val hddRoot = HddStore(app).root
+class InsigniaViewModel(private val platform: AppPlatform) : ViewModel() {
+  private val prefs = AppPrefs(platform)
+  private val hddRoot = HddStore(platform).root
 
   private val _status = MutableStateFlow(read())
   val status: StateFlow<InsigniaStatus> = _status
@@ -54,7 +52,7 @@ class InsigniaViewModel(app: Application) : AndroidViewModel(app) {
   private fun read() = InsigniaStatus(
     network = prefs.networkMode == AppPrefs.NET_INSIGNIA,
     dashboard = Dashboard.installed(hddRoot),
-    setup = Insignia.setupUri(getApplication()) != null,
+    setup = Insignia.setupUri(platform) != null,
     registered = prefs.insigniaRegistered,
     accounts = Insignia.accounts(hddRoot),
   )
@@ -74,14 +72,13 @@ class InsigniaViewModel(app: Application) : AndroidViewModel(app) {
     refresh()
   }
 
-  fun installDashboard(uri: Uri) {
+  fun installDashboard(uri: String) {
     if (_dashboardJob.value?.finished == false) return
     _dashboardJob.value = WizardJob()
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          Dashboard.install({ app.contentResolver.openInputStream(uri)!! }, hddRoot) { d, t, w ->
+          Dashboard.install({ platform.storage.input(uri) }, hddRoot) { d, t, w ->
             _dashboardJob.update { it?.copy(done = d, total = t, what = w) }
           }
         }
@@ -94,10 +91,9 @@ class InsigniaViewModel(app: Application) : AndroidViewModel(app) {
   fun downloadSetup() {
     if (_downloadJob.value?.finished == false) return
     _downloadJob.value = WizardJob()
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
-        runCatching { Insignia.download(app) { d, t -> _downloadJob.update { it?.copy(done = d, total = t) } } }
+        runCatching { Insignia.download(platform) { d, t -> _downloadJob.update { it?.copy(done = d, total = t) } } }
       }
       _downloadJob.update { it?.copy(finished = true, error = r.exceptionOrNull()?.let(::message)) }
       refresh()
@@ -105,9 +101,9 @@ class InsigniaViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   /** The Setup Assistant ISO the user chose instead of the download. */
-  fun chooseSetup(uri: Uri) {
-    Storage.persistPermission(getApplication(), uri, write = false)
-    prefs.insigniaSetupUri = uri.toString()
+  fun chooseSetup(uri: String) {
+    platform.storage.persistPermission(uri, write = false)
+    prefs.insigniaSetupUri = uri
     refresh()
   }
 

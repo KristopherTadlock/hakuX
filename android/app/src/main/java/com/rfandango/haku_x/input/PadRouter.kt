@@ -17,6 +17,11 @@ import com.rfandango.haku_x.data.Controllers
 import com.rfandango.haku_x.data.PadOut
 import com.rfandango.haku_x.data.PadProfile
 import com.rfandango.haku_x.data.PadState
+import com.rfandango.haku_x.platform.AndroidPad
+import com.rfandango.haku_x.platform.AndroidPads
+import com.rfandango.haku_x.platform.onKey
+import com.rfandango.haku_x.platform.onMotion
+import com.rfandango.haku_x.platform.platform
 
 /**
  * The physical controllers in a game: each controller's events through its
@@ -30,7 +35,7 @@ class PadRouter(
   private val send: (player: Int, out: PadOut) -> Unit,
   private val rumbleOf: (player: Int) -> Int,
 ) {
-  private var config = Controllers.load(context)
+  private var config = Controllers.load(context.platform)
   private val states = HashMap<Int, PadState>()
   private val profiles = HashMap<Int, PadProfile>()
   /** device id -> player */
@@ -40,13 +45,13 @@ class PadRouter(
 
   /** The configuration again (the settings or the menu changed it). */
   fun reload() {
-    config = Controllers.load(context)
+    config = Controllers.load(context.platform)
     reassign()
   }
 
   /** Controllers connected or gone: who plays as whom, and nothing from a player left without one. */
   fun reassign() {
-    val devices = Controllers.connected()
+    val devices = context.platform.pads.connected()
     assignment = config.assign(devices)
     profiles.clear()
     motors.clear()
@@ -62,19 +67,19 @@ class PadRouter(
     }
   }
 
-  private fun profile(d: InputDevice) = profiles.getOrPut(d.id) { config.profileFor(d) }
+  private fun profile(d: InputDevice) = profiles.getOrPut(d.id) { config.profileFor(AndroidPad(d)) }
 
   /** The key is a controller's that its mapping binds to an Xbox button. */
   fun bindsKey(e: KeyEvent): Boolean {
     val d = e.device ?: return false
-    if (!Controllers.isGameController(d)) return false
+    if (!AndroidPads.isGameController(d)) return false
     return profile(d).bind.values.any { l -> l.any { it is Binding.Key && it.code == e.keyCode } }
   }
 
   /** A controller's key: true when it is the controller's (the activity passes it on otherwise). */
   fun onKey(e: KeyEvent): Boolean {
     val d = e.device ?: return false
-    if (!Controllers.isGameController(d)) return false
+    if (!AndroidPads.isGameController(d)) return false
     val p = profile(d)
     val bound = p.bind.values.any { l -> l.any { it is Binding.Key && it.code == e.keyCode } }
     if (!bound && !KeyEvent.isGamepadButton(e.keyCode) && e.keyCode !in DPAD_KEYS) return false
@@ -90,7 +95,7 @@ class PadRouter(
   fun onMotion(e: MotionEvent): Boolean {
     val d = e.device ?: return false
     if ((e.source and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) return false
-    if (!Controllers.isGameController(d) || e.actionMasked != MotionEvent.ACTION_MOVE) return false
+    if (!AndroidPads.isGameController(d) || e.actionMasked != MotionEvent.ACTION_MOVE) return false
     val st = states.getOrPut(d.id) { PadState() }
     st.onMotion(e)
     assignment[d.id]?.let { send(it, st.compute(profile(d), out)) }

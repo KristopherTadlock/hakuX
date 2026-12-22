@@ -1,17 +1,15 @@
 package com.rfandango.haku_x.ui.setup
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.rfandango.haku_x.GpuDriverHelper
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.AppPrefs
 import com.rfandango.haku_x.data.PreviousVersion
-import com.rfandango.haku_x.data.Storage
 import com.rfandango.haku_x.data.hdd.ConsoleFiles
 import com.rfandango.haku_x.data.hdd.DiskImport
 import com.rfandango.haku_x.data.hdd.HddStore
 import com.rfandango.haku_x.data.hdd.XboxHdd
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.res.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +21,11 @@ import kotlinx.coroutines.withContext
  * The first start after the update from the xemu-based release: what it left (PreviousVersion), and
  * its hard disk brought over (DiskImport, its saves re-signed with its BIOS's and EEPROM's keys).
  */
-class MigrateViewModel(app: Application) : AndroidViewModel(app) {
+class MigrateViewModel(
+  private val platform: AppPlatform,
+  /** The custom GPU driver installed, or null. Blocking. */
+  private val driverName: () -> String?,
+) : ViewModel() {
   /** What the previous release left, as the screen shows it. */
   class Plan(
     val image: PreviousVersion.Image,
@@ -58,19 +60,17 @@ class MigrateViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   private fun load(): Phase {
-    val app = getApplication<Application>()
-    val found = PreviousVersion(app).find() ?: return Phase.Done(null)
+    val found = PreviousVersion(platform).find() ?: return Phase.Done(null)
     // its dumps, kept as the console files (the keys its saves are re-signed with)
-    val console = ConsoleFiles(app)
+    val console = ConsoleFiles(platform)
     found.mcpx?.let { console.adopt(ConsoleFiles.Kind.MCPX, it) }
     found.flash?.let { console.adopt(ConsoleFiles.Kind.BIOS, it) }
     found.eeprom?.let { console.adopt(ConsoleFiles.Kind.EEPROM, it) }
-    val counts = runCatching { DiskImport.open(app, found.hdd.file, found.hdd.uri) { XboxHdd.saves(it) } }.getOrNull()
-    val folders = AppPrefs(app).gamesFolders.filter { Storage.hasReadPermission(app, it) }.map { Storage.folderPlace(app, it) }
-    GpuDriverHelper.init(app)
+    val counts = runCatching { DiskImport.open(platform, found.hdd.file, found.hdd.uri) { XboxHdd.saves(it) } }.getOrNull()
+    val folders = AppPrefs(platform).gamesFolders.filter(platform.storage::hasReadPermission).map(platform.storage::folderPlace)
     return Phase.Ready(Plan(
-      found.hdd, counts?.first, counts?.second, folders, GpuDriverHelper.getInstalledDriverName(),
-      console.status().ready, HddStore(app).saves().sumOf { it.saves.size },
+      found.hdd, counts?.first, counts?.second, folders, driverName(),
+      console.status().ready, HddStore(platform).saves().sumOf { it.saves.size },
     ))
   }
 
@@ -82,15 +82,14 @@ class MigrateViewModel(app: Application) : AndroidViewModel(app) {
       else -> return
     }
     _phase.value = Phase.Running(plan)
-    val app = getApplication<Application>()
     viewModelScope.launch {
       val r = withContext(Dispatchers.IO) {
         runCatching {
-          DiskImport.open(app, plan.image.file, plan.image.uri) { image ->
-            DiskImport.run(app, image, ConsoleFiles(app).resigner(), { d, t, w ->
+          DiskImport.open(platform, plan.image.file, plan.image.uri) { image ->
+            DiskImport.run(platform, image, ConsoleFiles(platform).resigner(), { d, t, w ->
               _phase.update { (it as? Phase.Running)?.let { r -> Phase.Running(r.plan, d, t, w) } ?: it }
             }) {
-              _phase.update { (it as? Phase.Running)?.let { r -> Phase.Running(r.plan, r.total, r.total, app.getString(R.string.hdd_resigning)) } ?: it }
+              _phase.update { (it as? Phase.Running)?.let { r -> Phase.Running(r.plan, r.total, r.total, platform.getString(R.string.hdd_resigning)) } ?: it }
             }
           }
         }
@@ -102,6 +101,6 @@ class MigrateViewModel(app: Application) : AndroidViewModel(app) {
 
   /** The screen won't show again. */
   fun finish() {
-    AppPrefs(getApplication()).previousMigrated = true
+    AppPrefs(platform).previousMigrated = true
   }
 }

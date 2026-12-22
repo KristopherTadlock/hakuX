@@ -1,22 +1,24 @@
 package com.rfandango.haku_x.ui.theme
 
-import android.content.Context
-import android.content.res.Configuration
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.RippleDefaults
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import com.rfandango.haku_x.data.AppPrefs
+import com.rfandango.haku_x.platform.AppPlatform
+import com.rfandango.haku_x.ui.platform.systemInDarkTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -80,31 +82,25 @@ object AppTheme {
   private val _mode = MutableStateFlow(AppPrefs.THEME_SYSTEM)
   val mode: StateFlow<String> = _mode
 
-  fun load(context: Context) {
-    _mode.value = AppPrefs(context).theme
+  fun load(platform: AppPlatform) {
+    _mode.value = AppPrefs(platform).theme
   }
 
-  fun set(context: Context, value: String) {
-    AppPrefs(context).theme = value
+  fun set(platform: AppPlatform, value: String) {
+    AppPrefs(platform).theme = value
     _mode.value = value
   }
 
   /** Dark, for the setting and the phone's own night mode (systemDark). */
   fun isDark(mode: String, systemDark: Boolean) =
     mode == AppPrefs.THEME_DARK || (mode == AppPrefs.THEME_SYSTEM && systemDark)
-
-  /** Dark, as a view-based screen starts (the game's activity: its menus): the setting, read now. */
-  fun isDark(context: Context) = isDark(
-    AppPrefs(context).theme,
-    (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
-  )
 }
 
 /** Dark, as the theme setting is now (Compose: followed as it or the phone's night mode changes). */
 @Composable
 fun appInDarkTheme(): Boolean {
   val mode by AppTheme.mode.collectAsState()
-  return AppTheme.isDark(mode, isSystemInDarkTheme())
+  return AppTheme.isDark(mode, systemInDarkTheme())
 }
 
 /**
@@ -125,8 +121,22 @@ private val FocusRipple = RippleDefaults.RippleAlpha.let {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HakuXTheme(dark: Boolean = appInDarkTheme(), content: @Composable () -> Unit) {
-  MaterialTheme(colorScheme = if (dark) HakuXDarkColors else HakuXColors) {
+fun HakuXTheme(
+  dark: Boolean = appInDarkTheme(),
+  /** The texts' font, where the system has none (Linux's shell brings one); null: the system's. */
+  font: FontFamily? = null,
+  content: @Composable () -> Unit,
+) {
+  val typography = MaterialTheme.typography.let { t -> remember(t, font) { if (font == null) t else t.of(font) } }
+  MaterialTheme(colorScheme = if (dark) HakuXDarkColors else HakuXColors, typography = typography) {
     CompositionLocalProvider(LocalRippleConfiguration provides FocusRipple, content = content)
   }
 }
+
+private fun Typography.of(font: FontFamily) = Typography(
+  displayLarge.copy(fontFamily = font), displayMedium.copy(fontFamily = font), displaySmall.copy(fontFamily = font),
+  headlineLarge.copy(fontFamily = font), headlineMedium.copy(fontFamily = font), headlineSmall.copy(fontFamily = font),
+  titleLarge.copy(fontFamily = font), titleMedium.copy(fontFamily = font), titleSmall.copy(fontFamily = font),
+  bodyLarge.copy(fontFamily = font), bodyMedium.copy(fontFamily = font), bodySmall.copy(fontFamily = font),
+  labelLarge.copy(fontFamily = font), labelMedium.copy(fontFamily = font), labelSmall.copy(fontFamily = font),
+)

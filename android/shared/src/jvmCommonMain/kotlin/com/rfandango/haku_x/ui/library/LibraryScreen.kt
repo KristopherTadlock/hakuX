@@ -1,10 +1,5 @@
 package com.rfandango.haku_x.ui.library
 
-import android.content.res.Configuration
-import android.net.Uri
-import android.text.format.Formatter
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -40,8 +35,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -53,7 +46,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +63,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -79,14 +73,9 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -103,7 +92,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.DiscInfo
 import com.rfandango.haku_x.data.Game
 import com.rfandango.haku_x.data.GameOverrides
@@ -111,11 +99,20 @@ import com.rfandango.haku_x.data.ModCatalog
 import com.rfandango.haku_x.data.SaveStateStore
 import com.rfandango.haku_x.data.Updates
 import com.rfandango.haku_x.data.XisoConverter
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.common.AppDialog
+import com.rfandango.haku_x.ui.common.AppMenu
 import com.rfandango.haku_x.ui.common.ConfirmDialog
 import com.rfandango.haku_x.ui.common.ProgressBlock
 import com.rfandango.haku_x.ui.common.ThumbnailShape
 import com.rfandango.haku_x.ui.common.fractionOf
 import com.rfandango.haku_x.ui.common.rememberFocusOnShow
+import com.rfandango.haku_x.ui.platform.FileKind
+import com.rfandango.haku_x.ui.platform.KeepScreenOn
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.isLandscape
+import com.rfandango.haku_x.ui.platform.rememberFilePicker
 import com.rfandango.haku_x.ui.update.UpdateDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,13 +127,13 @@ fun LibraryScreen(
   onMods: (Game, DiscInfo) -> Unit,
   /** The dashboard started (installed on C:, Dashboard). */
   onDashboard: () -> Unit,
-  vm: LibraryViewModel = viewModel(),
+  vm: LibraryViewModel = LocalPlatform.current.let { platform -> viewModel { LibraryViewModel(platform) } },
 ) {
   val state by vm.state.collectAsStateWithLifecycle()
   val update by Updates.available.collectAsStateWithLifecycle()
   var updateDialog by remember { mutableStateOf(false) }
   var dashboardAsk by remember { mutableStateOf(false) }
-  val pickDashboard = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val pickDashboard = rememberFilePicker(FileKind.ZIP) { uri ->
     if (uri != null) vm.installDashboard(uri)
   }
   LifecycleResumeEffect(Unit) {
@@ -163,7 +160,7 @@ fun LibraryScreen(
         if (update != null) {
           IconButton(onClick = { updateDialog = true }, modifier = Modifier.padding(start = 4.dp)) {
             Icon(
-              painterResource(R.drawable.ic_update),
+              UpdateIcon,
               contentDescription = stringResource(R.string.update_available_icon),
               tint = MaterialTheme.colorScheme.primary,
             )
@@ -213,7 +210,7 @@ fun LibraryScreen(
       confirm = stringResource(R.string.library_dashboard_choose),
       onConfirm = {
         dashboardAsk = false
-        pickDashboard.launch(arrayOf("application/zip", "application/x-zip-compressed"))
+        pickDashboard()
       },
       onDismiss = { dashboardAsk = false },
     )
@@ -224,8 +221,8 @@ fun LibraryScreen(
 /** The dashboard's install from its zip: its progress, then installed (to start now) or why not. */
 @Composable
 private fun DashboardInstallDialog(j: DashboardInstall, onStart: () -> Unit, onDismiss: () -> Unit) {
-  val context = LocalContext.current
-  AlertDialog(
+  val platform = LocalPlatform.current
+  AppDialog(
     onDismissRequest = { if (j.finished) onDismiss() },
     properties = DialogProperties(dismissOnBackPress = j.finished, dismissOnClickOutside = j.finished),
     title = {
@@ -241,7 +238,7 @@ private fun DashboardInstallDialog(j: DashboardInstall, onStart: () -> Unit, onD
         j.finished -> Text(stringResource(R.string.library_dashboard_installed))
         else -> ProgressBlock(
           fractionOf(j.done, j.total),
-          j.what.ifEmpty { "${Formatter.formatShortFileSize(context, j.done)} / ${Formatter.formatShortFileSize(context, j.total)}" },
+          j.what.ifEmpty { "${platform.formats.size(j.done)} / ${platform.formats.size(j.total)}" },
         )
       }
     },
@@ -249,7 +246,7 @@ private fun DashboardInstallDialog(j: DashboardInstall, onStart: () -> Unit, onD
       if (j.finished && j.error == null) {
         TextButton(onClick = { onDismiss(); onStart() }) { Text(stringResource(R.string.library_dashboard_start)) }
       } else if (j.finished) {
-        TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+        TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_ok)) }
       }
     },
     dismissButton = {
@@ -274,8 +271,8 @@ private fun DashboardInstallDialog(j: DashboardInstall, onStart: () -> Unit, onD
 @Composable
 private fun GameList(
   games: List<Game>,
-  info: Map<Uri, DiscInfo>,
-  icons: Map<Uri, ImageBitmap>,
+  info: Map<String, DiscInfo>,
+  icons: Map<String, ImageBitmap>,
   onLaunch: (Game) -> Unit,
   onGameSettings: (Game, DiscInfo?) -> Unit,
   onLoadState: (Game, SaveStateStore, Int) -> Unit,
@@ -283,13 +280,13 @@ private fun GameList(
   onConvert: (Game) -> Unit,
 ) {
   // The game whose long-press menu is open.
-  var menuFor by remember { mutableStateOf<Uri?>(null) }
+  var menuFor by remember { mutableStateOf<String?>(null) }
   // The game whose savestates are listed (the menu's Load state), with its store.
   var statesFor by remember { mutableStateOf<Pair<Game, SaveStateStore>?>(null) }
-  val context = LocalContext.current
+  val platform = LocalPlatform.current
   val haptics = LocalHapticFeedback.current
   // One column in portrait, two side by side in landscape.
-  val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+  val landscape = isLandscape()
   val colors = MaterialTheme.colorScheme
   val shape = remember { RoundedCornerShape(12.dp) }
   val iconShape = ThumbnailShape
@@ -302,7 +299,7 @@ private fun GameList(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    items(games, key = { it.uri.toString() }) { game ->
+    items(games, key = { it.uri }) { game ->
       val disc = info[game.uri]
       var focused by remember { mutableStateOf(false) }
       Box {
@@ -348,9 +345,9 @@ private fun GameList(
           val key = remember(game.uri, disc) {
             GameOverrides.gameKey(disc?.titleId ?: 0L, disc?.version ?: 0L, game.relativePath)
           }
-          val store = remember(key) { SaveStateStore(context, key, game.uri.toString()) }
+          val store = remember(key) { SaveStateStore(platform, key, game.uri) }
           val hasStates = remember(store) { store.saved().isNotEmpty() }
-          DropdownMenu(expanded = true, onDismissRequest = { menuFor = null }) {
+          AppMenu(expanded = true, onDismissRequest = { menuFor = null }) {
             DropdownMenuItem(
               text = { Text(stringResource(R.string.library_menu_settings)) },
               leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null) },
@@ -370,7 +367,7 @@ private fun GameList(
                 },
               )
             }
-            if (disc != null && ModCatalog.has(context, key)) {
+            if (disc != null && ModCatalog.has(platform, key)) {
               DropdownMenuItem(
                 text = { Text(stringResource(R.string.library_menu_mods)) },
                 leadingIcon = { Icon(Icons.Filled.Star, contentDescription = null) },
@@ -441,7 +438,7 @@ private fun IdLine(disc: DiscInfo, style: TextStyle) {
 /** Converting a dump to an XISO: the question, the progress, the outcome. */
 @Composable
 private fun ConversionDialog(c: Conversion, vm: LibraryViewModel) {
-  val context = LocalContext.current
+  val platform = LocalPlatform.current
   val title = c.game.title
   when (c.phase) {
     Conversion.Phase.CONFIRM -> ConfirmDialog(
@@ -453,12 +450,8 @@ private fun ConversionDialog(c: Conversion, vm: LibraryViewModel) {
     )
     Conversion.Phase.RUNNING -> {
       // The screen stays on: leaving the app mid-conversion risks it being stopped.
-      val view = LocalView.current
-      DisposableEffect(Unit) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-      }
-      AlertDialog(
+      KeepScreenOn()
+      AppDialog(
         onDismissRequest = {},
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = { Text(stringResource(R.string.library_converting)) },
@@ -471,18 +464,18 @@ private fun ConversionDialog(c: Conversion, vm: LibraryViewModel) {
               if (c.total > 0) {
                 stringResource(
                   R.string.library_convert_progress,
-                  Formatter.formatShortFileSize(context, c.done),
-                  Formatter.formatShortFileSize(context, c.total),
+                  platform.formats.size(c.done),
+                  platform.formats.size(c.total),
                 )
               } else null,
             )
           }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = vm::cancelConversion) { Text(stringResource(android.R.string.cancel)) } },
+        dismissButton = { TextButton(onClick = vm::cancelConversion) { Text(stringResource(R.string.common_cancel)) } },
       )
     }
-    Conversion.Phase.DONE -> AlertDialog(
+    Conversion.Phase.DONE -> AppDialog(
       onDismissRequest = vm::dismissConversion,
       title = { Text(stringResource(R.string.library_convert_done_title)) },
       text = {
@@ -494,15 +487,22 @@ private fun ConversionDialog(c: Conversion, vm: LibraryViewModel) {
           },
         )
       },
-      confirmButton = { TextButton(onClick = vm::dismissConversion) { Text(stringResource(android.R.string.ok)) } },
+      confirmButton = { TextButton(onClick = vm::dismissConversion) { Text(stringResource(R.string.common_ok)) } },
     )
-    Conversion.Phase.FAILED -> AlertDialog(
+    Conversion.Phase.FAILED -> AppDialog(
       onDismissRequest = vm::dismissConversion,
       title = { Text(stringResource(R.string.library_convert_failed_title)) },
       text = { Text(c.error.orEmpty()) },
-      confirmButton = { TextButton(onClick = vm::dismissConversion) { Text(stringResource(android.R.string.ok)) } },
+      confirmButton = { TextButton(onClick = vm::dismissConversion) { Text(stringResource(R.string.common_ok)) } },
     )
   }
+}
+
+/** The update button's (a newer release found): Material's download glyph. */
+private val UpdateIcon: ImageVector by lazy {
+  ImageVector.Builder("Update", 24.dp, 24.dp, 24f, 24f)
+    .addPath(addPathNodes("M5,20h14v-2H5v2zM19,9h-4V3H9v6H5l7,7 7,-7z"), fill = SolidColor(Color.Black))
+    .build()
 }
 
 /** The title ID's type: smaller than the theme's smallest. */
@@ -635,7 +635,7 @@ private fun SearchDecoration(
 /** The library refreshing: the folder listed, then the discs not read before. */
 @Composable
 private fun LoadingDialog(read: Int, toRead: Int) {
-  AlertDialog(
+  AppDialog(
     onDismissRequest = {},
     properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
     title = { Text(stringResource(R.string.library_loading_games)) },

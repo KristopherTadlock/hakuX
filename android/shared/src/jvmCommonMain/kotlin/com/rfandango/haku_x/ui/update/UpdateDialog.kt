@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,10 +29,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -41,10 +37,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.Updates
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.common.AppDialog
 import com.rfandango.haku_x.ui.common.ProgressBlock
 import com.rfandango.haku_x.ui.common.rememberFocusOnShow
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.screenHeight
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -55,23 +55,24 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun UpdateDialog(release: Updates.Release, onDismiss: () -> Unit) {
-  val context = LocalContext.current
+  val platform = LocalPlatform.current
+  val updater = platform.updater ?: return
   val scope = rememberCoroutineScope()
   var job by remember { mutableStateOf<Job?>(null) }
   var progress by remember { mutableFloatStateOf(-1f) }   /* 0..1; -1: the size isn't known */
   var error by remember { mutableStateOf<String?>(null) }
   val downloading = job != null
   // the notes take what the dialog has left on a landscape handheld (the progress under them too)
-  val notesHeight = (LocalConfiguration.current.screenHeightDp * if (downloading) 0.3f else 0.4f).dp
+  val notesHeight = screenHeight() * if (downloading) 0.3f else 0.4f
 
-  AlertDialog(
+  AppDialog(
     onDismissRequest = { if (!downloading) onDismiss() },
     properties = DialogProperties(dismissOnClickOutside = !downloading),
     title = { Text(stringResource(R.string.update_title, release.version)) },
     text = {
       Column {
         Text(
-          stringResource(R.string.update_installed, Updates.installedVersion(context)),
+          stringResource(R.string.update_installed, Updates.installedVersion(platform)),
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(bottom = 8.dp),
@@ -100,15 +101,15 @@ fun UpdateDialog(release: Updates.Release, onDismiss: () -> Unit) {
           progress = -1f
           job = scope.launch {
             try {
-              val apk = Updates.download(context, release) { done, total ->
+              val apk = updater.download(release) { done, total ->
                 progress = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else -1f
               }
-              Updates.install(context, apk)
+              updater.install(apk)
               onDismiss()
             } catch (e: CancellationException) {
               throw e
             } catch (e: Exception) {
-              error = context.getString(R.string.update_download_failed, e.message ?: e.javaClass.simpleName)
+              error = platform.getString(R.string.update_download_failed, e.message ?: e.javaClass.simpleName)
             } finally {
               job = null
             }
@@ -124,7 +125,7 @@ fun UpdateDialog(release: Updates.Release, onDismiss: () -> Unit) {
         } else {
           onDismiss()
         }
-      }) { Text(stringResource(if (downloading) android.R.string.cancel else R.string.update_later)) }
+      }) { Text(stringResource(if (downloading) R.string.common_cancel else R.string.update_later)) }
     },
   )
 }

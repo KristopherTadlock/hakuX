@@ -1,11 +1,5 @@
 package com.rfandango.haku_x.ui.hdd
 
-import android.net.Uri
-import android.text.format.DateFormat
-import android.text.format.DateUtils
-import android.text.format.Formatter
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,7 +19,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -41,19 +34,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.pluralStringResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.hdd.ConsoleFiles
 import com.rfandango.haku_x.data.hdd.HddStore
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.pluralStringResource
+import com.rfandango.haku_x.res.stringResource
 import com.rfandango.haku_x.ui.common.ActionItem
+import com.rfandango.haku_x.ui.common.AppDialog
 import com.rfandango.haku_x.ui.common.CheckItem
 import com.rfandango.haku_x.ui.common.ConfirmDialog
 import com.rfandango.haku_x.ui.common.DeleteButton
@@ -65,6 +57,11 @@ import com.rfandango.haku_x.ui.common.Section
 import com.rfandango.haku_x.ui.common.SubScreen
 import com.rfandango.haku_x.ui.common.ThumbnailShape
 import com.rfandango.haku_x.ui.common.fractionOf
+import com.rfandango.haku_x.ui.platform.FileKind
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.rememberFilePicker
+import com.rfandango.haku_x.ui.platform.rememberZipCreator
+import com.rfandango.haku_x.ui.platform.toImageBitmap
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -81,8 +78,8 @@ import java.util.Locale
  * from the user's dumps (the console files).
  */
 @Composable
-fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
-  val context = LocalContext.current
+fun HddScreen(onBack: () -> Unit, vm: HddViewModel = hddViewModel()) {
+  val platform = LocalPlatform.current
   val c by vm.contents.collectAsStateWithLifecycle()
   val job by vm.job.collectAsStateWithLifecycle()
   var confirm by remember { mutableStateOf<Confirm?>(null) }
@@ -92,44 +89,44 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
   var backupCaches by rememberSaveable { mutableStateOf(false) }
   var consoleKind by rememberSaveable { mutableStateOf<String?>(null) }   // ConsoleFiles.Kind being picked
   var exportSaves by rememberSaveable { mutableStateOf<String?>(null) }   // HddViewModel.exportSaves' which
-  val size = { b: Long -> Formatter.formatShortFileSize(context, b) }
+  val size = { b: Long -> platform.formats.size(b) }
   val snackbar = remember { SnackbarHostState() }
   val notice by vm.notice.collectAsStateWithLifecycle()
   val saveImport by vm.saveImport.collectAsStateWithLifecycle()
   val restore by vm.restore.collectAsStateWithLifecycle()
   NoticeEffect(snackbar, notice, vm::noticeShown)
 
-  val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val pickImage = rememberFilePicker(FileKind.ANY) { uri ->
     if (uri != null) {
-      confirm = Confirm(R.string.hdd_import_confirm_title, context.getString(R.string.hdd_import_confirm),
+      confirm = Confirm(R.string.hdd_import_confirm_title, platform.getString(R.string.hdd_import_confirm),
                         R.string.hdd_import_replace) { vm.import(uri) }
     }
   }
-  val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+  val createBackup = rememberZipCreator { uri ->
     if (uri != null) vm.backup(uri, backupStates, backupCaches)
   }
-  val pickBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val pickBackup = rememberFilePicker(FileKind.ZIP_OR_UNKNOWN) { uri ->
     if (uri != null) vm.planRestore(uri)
   }
-  val pickConsole = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val pickConsole = rememberFilePicker(FileKind.ANY) { uri ->
     val k = consoleKind?.let(ConsoleFiles.Kind::valueOf)
     consoleKind = null
     if (uri != null && k != null) vm.setConsoleFile(k, uri)
   }
-  val createZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+  val createZip = rememberZipCreator { uri ->
     val which = exportSaves
     exportSaves = null
     if (uri != null && which != null) vm.exportSaves(uri, which)
   }
-  val pickSaves = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val pickSaves = rememberFilePicker(FileKind.ZIP_OR_UNKNOWN) { uri ->
     if (uri != null) vm.planSaveImport(uri)
   }
-  val pickDashboard = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+  val pickDashboard = rememberFilePicker(FileKind.ZIP) { uri ->
     if (uri != null) vm.installDashboard(uri)
   }
   val saveZip = { which: String, name: String ->
     exportSaves = which
-    createZip.launch(name.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".zip")
+    createZip(name.replace(Regex("[\\\\/:*?\"<>|]"), "_") + ".zip")
   }
 
   SubScreen(title = stringResource(R.string.hdd_title), onBack = onBack, snackbar = snackbar) { padding ->
@@ -149,7 +146,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
               supportingContent = { Text(stringResource(R.string.hdd_previous_desc, size(img.length()))) },
               trailingContent = {
                 DeleteButton(onClick = {
-                  confirm = Confirm(R.string.hdd_previous_delete, context.getString(R.string.hdd_previous_delete_desc)) {
+                  confirm = Confirm(R.string.hdd_previous_delete, platform.getString(R.string.hdd_previous_delete_desc)) {
                     vm.deletePreviousImage()
                   }
                 })
@@ -171,9 +168,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
         ListItem(
           headlineContent = { Text(stringResource(R.string.hdd_restore)) },
           supportingContent = { Text(stringResource(R.string.hdd_restore_desc)) },
-          modifier = Modifier.clickable {
-            pickBackup.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-          },
+          modifier = Modifier.clickable(onClick = pickBackup),
         )
       }
 
@@ -185,7 +180,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
           summary = stringResource(R.string.hdd_saves_import_desc),
           icon = Icons.Filled.Add,
         ) {
-          pickSaves.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+          pickSaves()
         }
       }
       if (c.saves.isNotEmpty()) {
@@ -194,7 +189,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
             title = stringResource(R.string.hdd_saves_export_all),
             summary = stringResource(R.string.hdd_saves_export_all_desc),
             icon = Icons.Filled.Share,
-          ) { saveZip("", context.getString(R.string.hdd_saves_export_all_file)) }
+          ) { saveZip("", platform.getString(R.string.hdd_saves_export_all_file)) }
         }
       }
       items(c.saves, key = { "s" + it.id }) { t ->
@@ -215,7 +210,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
                 leadingContent = { XbxIcon(s.icon, small = true) },
                 headlineContent = { Text(s.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 supportingContent = {
-                  Text(DateFormat.getMediumDateFormat(context).format(Date(s.modified)) + " · " + size(s.size))
+                  Text(platform.formats.day(s.modified) + " · " + size(s.size))
                 },
                 trailingContent = {
                   Row {
@@ -223,7 +218,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
                       Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.hdd_save_export))
                     }
                     DeleteButton(onClick = {
-                      confirm = Confirm(R.string.hdd_save_delete, context.getString(R.string.hdd_save_delete_desc, s.name)) {
+                      confirm = Confirm(R.string.hdd_save_delete, platform.getString(R.string.hdd_save_delete_desc, s.name)) {
                         vm.delete(s.dir)
                       }
                     })
@@ -238,7 +233,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
               TextButton(
                 onClick = {
                   confirm = Confirm(R.string.hdd_saves_delete_all,
-                                    context.getString(R.string.hdd_saves_delete_all_desc, t.name ?: t.id)) {
+                                    platform.getString(R.string.hdd_saves_delete_all_desc, t.name ?: t.id)) {
                     vm.delete(t.dir)
                   }
                 },
@@ -257,7 +252,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
             trailingContent = {
               DeleteButton(onClick = {
                 confirm = Confirm(R.string.hdd_title_data_delete,
-                                  context.getString(R.string.hdd_title_data_delete_desc, t.name ?: t.id)) { vm.delete(t.dir) }
+                                  platform.getString(R.string.hdd_title_data_delete_desc, t.name ?: t.id)) { vm.delete(t.dir) }
               })
             },
           )
@@ -276,7 +271,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
           trailingContent = {
             if (d.formatted) {
               TextButton(onClick = {
-                confirm = Confirm(R.string.hdd_cache_clear_title, context.getString(R.string.hdd_cache_clear_desc, d.drive),
+                confirm = Confirm(R.string.hdd_cache_clear_title, platform.getString(R.string.hdd_cache_clear_desc, d.drive),
                                   R.string.hdd_cache_clear) { vm.clearCache(d.part) }
               }) { Text(stringResource(R.string.hdd_cache_clear)) }
             }
@@ -295,7 +290,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
             trailingContent = {
               DeleteButton(onClick = {
                 confirm = Confirm(R.string.hdd_states_delete,
-                                  context.getString(R.string.hdd_states_delete_desc, names[id] ?: s.key)) { vm.delete(s.dir) }
+                                  platform.getString(R.string.hdd_states_delete_desc, names[id] ?: s.key)) { vm.delete(s.dir) }
               })
             },
           )
@@ -327,7 +322,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
           },
           modifier = Modifier.clickable {
             consoleKind = k.name
-            pickConsole.launch(arrayOf("*/*"))
+            pickConsole()
           },
         )
       }
@@ -336,7 +331,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
         ListItem(
           headlineContent = { Text(stringResource(R.string.hdd_import)) },
           supportingContent = { Text(stringResource(if (ready) R.string.hdd_import_desc else R.string.hdd_import_needs)) },
-          modifier = Modifier.clickable(enabled = ready) { pickImage.launch(arrayOf("*/*")) },
+          modifier = Modifier.clickable(enabled = ready, onClick = pickImage),
         )
       }
 
@@ -347,7 +342,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
           supportingContent = {
             Text(stringResource(if (c.dashboard) R.string.hdd_dashboard_installed else R.string.hdd_dashboard_desc))
           },
-          modifier = Modifier.clickable { pickDashboard.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
+          modifier = Modifier.clickable(onClick = pickDashboard),
         )
       }
       item { Spacer(Modifier.height(24.dp)) }
@@ -371,7 +366,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
 
   if (backupOptions) {
     val u = c.usage
-    AlertDialog(
+    AppDialog(
       onDismissRequest = { backupOptions = false },
       title = { Text(stringResource(R.string.hdd_backup_make)) },
       text = {
@@ -385,16 +380,16 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
         TextButton(onClick = {
           backupOptions = false
           val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-          createBackup.launch(context.getString(R.string.hdd_backup_file, day) + ".zip")
+          createBackup(platform.getString(R.string.hdd_backup_file, day) + ".zip")
         }) { Text(stringResource(R.string.hdd_backup_go)) }
       },
-      dismissButton = { TextButton(onClick = { backupOptions = false }) { Text(stringResource(android.R.string.cancel)) } },
+      dismissButton = { TextButton(onClick = { backupOptions = false }) { Text(stringResource(R.string.common_cancel)) } },
     )
   }
 
   restore?.let { r ->
-    val made = DateUtils.formatDateTime(context, r.info.created, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
-    AlertDialog(
+    val made = platform.formats.dayAndTime(r.info.created)
+    AppDialog(
       onDismissRequest = vm::cancelRestore,
       title = { Text(stringResource(R.string.hdd_restore_title)) },
       text = {
@@ -409,7 +404,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
         }
       },
       confirmButton = { TextButton(onClick = vm::restore) { Text(stringResource(R.string.hdd_restore_go)) } },
-      dismissButton = { TextButton(onClick = vm::cancelRestore) { Text(stringResource(android.R.string.cancel)) } },
+      dismissButton = { TextButton(onClick = vm::cancelRestore) { Text(stringResource(R.string.common_cancel)) } },
     )
   }
 
@@ -417,7 +412,7 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
     val p = s.plan
     val known = c.saves.associate { it.id to it.name }
     val names = p.titles.joinToString(", ") { p.names[it] ?: known[it.uppercase()] ?: it.uppercase() }
-    AlertDialog(
+    AppDialog(
       onDismissRequest = vm::cancelSaveImport,
       title = { Text(stringResource(R.string.hdd_saves_import_title)) },
       text = {
@@ -444,9 +439,15 @@ fun HddScreen(onBack: () -> Unit, vm: HddViewModel = viewModel()) {
         }
       },
       confirmButton = { TextButton(onClick = vm::importSaves) { Text(stringResource(R.string.hdd_saves_import_go)) } },
-      dismissButton = { TextButton(onClick = vm::cancelSaveImport) { Text(stringResource(android.R.string.cancel)) } },
+      dismissButton = { TextButton(onClick = vm::cancelSaveImport) { Text(stringResource(R.string.common_cancel)) } },
     )
   }
+}
+
+@Composable
+private fun hddViewModel(): HddViewModel {
+  val platform = LocalPlatform.current
+  return viewModel { HddViewModel(platform) }
 }
 
 /** A question before action: its title, its text, its button (what it does: Delete, by default). */
@@ -464,7 +465,7 @@ private fun UsageRow(label: String, value: String) {
 @Composable
 private fun XbxIcon(f: File?, small: Boolean = false) {
   val px = if (small) 32.dp else 40.dp
-  val bmp = remember(f?.path) { HddStore.icon(f)?.asImageBitmap() }
+  val bmp = remember(f?.path) { HddStore.icon(f)?.toImageBitmap() }
   if (bmp != null) {
     Image(bmp, contentDescription = null, modifier = Modifier.size(px).clip(ThumbnailShape))
   } else {
@@ -474,7 +475,7 @@ private fun XbxIcon(f: File?, small: Boolean = false) {
 
 @Composable
 private fun JobDialog(j: HddViewModel.Job, size: (Long) -> String, names: (Collection<String>) -> String, onDismiss: () -> Unit) {
-  AlertDialog(
+  AppDialog(
     onDismissRequest = { if (j.finished) onDismiss() },
     properties = DialogProperties(dismissOnBackPress = j.finished, dismissOnClickOutside = j.finished),
     title = {
@@ -524,7 +525,7 @@ private fun JobDialog(j: HddViewModel.Job, size: (Long) -> String, names: (Colle
       }
     },
     confirmButton = {
-      if (j.finished) TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.ok)) }
+      if (j.finished) TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_ok)) }
     },
   )
 }

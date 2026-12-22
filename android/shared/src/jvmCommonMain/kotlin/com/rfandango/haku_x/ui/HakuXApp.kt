@@ -1,36 +1,32 @@
 package com.rfandango.haku_x.ui
 
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.rfandango.haku_x.GpuDriverHelper
-import com.rfandango.haku_x.R
+import androidx.savedstate.read
 import com.rfandango.haku_x.data.AppPrefs
-import com.rfandango.haku_x.data.Game
 import com.rfandango.haku_x.data.GameOverrides
-import com.rfandango.haku_x.data.SaveStateStore
 import com.rfandango.haku_x.data.Updates
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.common.ConfirmDialog
 import com.rfandango.haku_x.ui.controllers.ControllerMappingScreen
 import com.rfandango.haku_x.ui.controllers.ControllersScreen
-import com.rfandango.haku_x.ui.common.ConfirmDialog
-import com.rfandango.haku_x.ui.controls.ControlsEditorScreen
-import com.rfandango.haku_x.ui.driver.GpuDriverScreen
 import com.rfandango.haku_x.ui.hdd.HddScreen
 import com.rfandango.haku_x.ui.insignia.InsigniaWizard
 import com.rfandango.haku_x.ui.library.LibraryScreen
 import com.rfandango.haku_x.ui.mods.ModsScreen
+import com.rfandango.haku_x.ui.platform.LocalPlatform
+import com.rfandango.haku_x.ui.platform.NavBackHandler
 import com.rfandango.haku_x.ui.settings.GameSettingsScreen
 import com.rfandango.haku_x.ui.settings.SettingsScreen
 import com.rfandango.haku_x.ui.setup.MigrateScreen
@@ -58,11 +54,17 @@ private object Routes {
   /** One game's settings: its override key and its title. */
   const val GAME = "game?key={key}&title={title}"
 
-  fun game(key: String, title: String) = "game?key=${Uri.encode(key)}&title=${Uri.encode(title)}"
+  fun game(key: String, title: String) = "game?key=${encoded(key)}&title=${encoded(title)}"
   /** One disc's mods and cheats: its game key and title. */
   const val MODS = "mods?key={key}&title={title}"
 
-  fun mods(key: String, title: String) = "mods?key=${Uri.encode(key)}&title=${Uri.encode(title)}"
+  fun mods(key: String, title: String) = "mods?key=${encoded(key)}&title=${encoded(title)}"
+}
+
+/** A route's argument: every byte but letters and digits escaped. */
+private fun encoded(s: String) = s.toByteArray().joinToString("") { b ->
+  val c = b.toInt().toChar()
+  if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9') "$c" else "%%%02X".format(b)
 }
 
 /**
@@ -70,27 +72,19 @@ private object Routes {
  * over), first-run setup, the game library, the settings, a game's settings.
  */
 @Composable
-fun HakuXApp(
+internal fun HakuXApp(
+  host: HakuXHost,
   needsMigration: Boolean,
   needsSetup: Boolean,
-  onLaunchGame: (Game) -> Unit,
-  /** Start a game right into one of its savestates (the library's Load state). */
-  onLaunchState: (Game, SaveStateStore, Int) -> Unit,
-  /** Start the dashboard (installed on C:), with no disc. */
-  onLaunchDashboard: () -> Unit,
-  /** Start a disc image that isn't a library game (Insignia's Setup Assistant). */
-  onLaunchSetup: (Uri) -> Unit,
   /** Insignia's setup started a game that has closed: the setup opens again, over the library. */
   openInsignia: Boolean = false,
 ) {
   val nav = rememberNavController()
   // A newer release on GitHub, looked for once as the app's screens start: told in a toast, the
   // library's update button then shows it (Updates).
-  val context = LocalContext.current
+  val platform = LocalPlatform.current
   LaunchedEffect(Unit) {
-    Updates.checkAtStart(context)?.let {
-      Toast.makeText(context, context.getString(R.string.update_toast, it.version), Toast.LENGTH_LONG).show()
-    }
+    platform.updater?.let { updater -> Updates.checkAtStart(platform)?.let(updater::announce) }
   }
   val start = when {
     needsMigration -> Routes.MIGRATE
@@ -100,11 +94,16 @@ fun HakuXApp(
   LaunchedEffect(Unit) {
     if (openInsignia && start == Routes.LIBRARY) nav.navigate(Routes.INSIGNIA)
   }
+  val extras = host.extras
+  NavBackHandler(nav)
   NavHost(nav, startDestination = start) {
     composable(Routes.MIGRATE) {
-      MigrateScreen(onDone = {
-        nav.navigate(if (needsSetup) Routes.SETUP else Routes.LIBRARY) { popUpTo(Routes.MIGRATE) { inclusive = true } }
-      })
+      MigrateScreen(
+        onDone = {
+          nav.navigate(if (needsSetup) Routes.SETUP else Routes.LIBRARY) { popUpTo(Routes.MIGRATE) { inclusive = true } }
+        },
+        driverName = extras?.let { it::driverName },
+      )
     }
     composable(Routes.SETUP) {
       SetupScreen(onDone = {
@@ -115,8 +114,8 @@ fun HakuXApp(
       // once, on a Qualcomm phone running on its own driver older than Vulkan 1.3: Turnip recommended
       var turnipNote by remember { mutableStateOf(false) }
       LaunchedEffect(Unit) {
-        val prefs = AppPrefs(context)
-        if (!prefs.turnipNoteShown && withContext(Dispatchers.IO) { GpuDriverHelper.turnipRecommended(context) }) {
+        val prefs = AppPrefs(platform)
+        if (extras != null && !prefs.turnipNoteShown && withContext(Dispatchers.IO) { extras.turnipRecommended() }) {
           prefs.turnipNoteShown = true
           turnipNote = true
         }
@@ -135,9 +134,9 @@ fun HakuXApp(
         )
       }
       LibraryScreen(
-        onLaunch = onLaunchGame,
-        onLoadState = onLaunchState,
-        onDashboard = onLaunchDashboard,
+        onLaunch = host::launchGame,
+        onLoadState = host::launchState,
+        onDashboard = host::launchDashboard,
         onOpenSettings = { nav.navigate(Routes.SETTINGS) },
         onGameSettings = { game, disc ->
           val key = GameOverrides.gameKey(disc?.titleId ?: 0L, disc?.version ?: 0L, game.relativePath)
@@ -157,18 +156,19 @@ fun HakuXApp(
       ),
     ) { entry ->
       ModsScreen(
-        gameKey = entry.arguments?.getString("key").orEmpty(),
-        title = entry.arguments?.getString("title").orEmpty(),
+        gameKey = entry.text("key"),
+        title = entry.text("title"),
         onBack = { nav.popBackStack() },
       )
     }
     composable(Routes.SETTINGS) {
       SettingsScreen(
         onBack = { nav.popBackStack() },
-        onEditControls = { nav.navigate(Routes.CONTROLS) },
+        onEditControls = extras?.let { { nav.navigate(Routes.CONTROLS) } },
         onControllers = { nav.navigate(Routes.CONTROLLERS) },
         onHardDisk = { nav.navigate(Routes.HDD) },
         onGpuDriver = { nav.navigate(Routes.GPU_DRIVER) },
+        drivers = extras,
         onMigrate = { nav.navigate(Routes.MIGRATE_AGAIN) },
         onInsignia = { nav.navigate(Routes.INSIGNIA) },
       )
@@ -176,15 +176,20 @@ fun HakuXApp(
     composable(Routes.INSIGNIA) {
       InsigniaWizard(
         onBack = { nav.popBackStack() },
-        onLaunchDashboard = onLaunchDashboard,
-        onLaunchSetup = onLaunchSetup,
+        onLaunchDashboard = host::launchDashboard,
+        onLaunchSetup = host::launchSetup,
       )
     }
-    composable(Routes.GPU_DRIVER) {
-      GpuDriverScreen(onBack = { nav.popBackStack() })
+    if (extras != null) {
+      composable(Routes.GPU_DRIVER) {
+        extras.GpuDriver(onBack = { nav.popBackStack() })
+      }
+      composable(Routes.CONTROLS) {
+        extras.ControlsEditor(onClose = { nav.popBackStack() })
+      }
     }
     composable(Routes.MIGRATE_AGAIN) {
-      MigrateScreen(onDone = { nav.popBackStack() })
+      MigrateScreen(onDone = { nav.popBackStack() }, driverName = extras?.let { it::driverName })
     }
     composable(Routes.HDD) {
       HddScreen(onBack = { nav.popBackStack() })
@@ -192,11 +197,8 @@ fun HakuXApp(
     composable(Routes.CONTROLLERS) {
       ControllersScreen(onBack = { nav.popBackStack() }, onMap = { nav.navigate(Routes.mapping(it)) })
     }
-    composable(Routes.MAPPING, arguments = listOf(navArgument("id") { type = NavType.IntType })) { entry ->
-      ControllerMappingScreen(deviceId = entry.arguments?.getInt("id") ?: -1, onBack = { nav.popBackStack() })
-    }
-    composable(Routes.CONTROLS) {
-      ControlsEditorScreen(onClose = { nav.popBackStack() })
+    composable(Routes.MAPPING, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+      ControllerMappingScreen(deviceId = entry.text("id").toIntOrNull() ?: -1, onBack = { nav.popBackStack() })
     }
     composable(
       Routes.GAME,
@@ -206,10 +208,13 @@ fun HakuXApp(
       ),
     ) { entry ->
       GameSettingsScreen(
-        gameKey = entry.arguments?.getString("key").orEmpty(),
-        title = entry.arguments?.getString("title").orEmpty(),
+        gameKey = entry.text("key"),
+        title = entry.text("title"),
         onBack = { nav.popBackStack() },
       )
     }
   }
 }
+
+private fun NavBackStackEntry.text(name: String): String =
+  arguments?.read { getStringOrNull(name) }.orEmpty()

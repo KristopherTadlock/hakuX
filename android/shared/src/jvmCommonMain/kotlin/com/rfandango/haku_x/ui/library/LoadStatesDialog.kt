@@ -1,6 +1,5 @@
 package com.rfandango.haku_x.ui.library
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,16 +26,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.rfandango.haku_x.R
 import com.rfandango.haku_x.data.SaveStateStore
+import com.rfandango.haku_x.res.R
+import com.rfandango.haku_x.res.stringResource
+import com.rfandango.haku_x.ui.common.AppDialog
 import com.rfandango.haku_x.ui.common.ConfirmDialog
 import com.rfandango.haku_x.ui.common.DeleteButton
 import com.rfandango.haku_x.ui.common.ThumbnailShape
 import com.rfandango.haku_x.ui.common.rememberFocusOnShow
+import com.rfandango.haku_x.ui.platform.decodeImage
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +59,7 @@ fun LoadStatesDialog(
   val format = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
   val shown = rememberFocusOnShow()
 
-  AlertDialog(
+  AppDialog(
     onDismissRequest = onDismiss,
     title = { Text(stringResource(R.string.library_load_state_title, title)) },
     text = {
@@ -94,7 +93,7 @@ fun LoadStatesDialog(
       }
     },
     confirmButton = {},
-    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
   )
 
   deleting?.let { slot ->
@@ -119,7 +118,7 @@ private fun Thumbnail(store: SaveStateStore, slot: Int) {
   val bitmap by produceState<ImageBitmap?>(null, slot, file.lastModified()) {
     value = withContext(Dispatchers.IO) {
       file.takeIf { it.isFile }?.let {
-        BitmapFactory.decodeFile(it.path, BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
+        decodeImage(it, sample = 4)
       }
     }
   }
