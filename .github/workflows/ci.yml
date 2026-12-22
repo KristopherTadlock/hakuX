@@ -80,4 +80,4 @@ jobs:
             -DNC_DEPS="$RUNNER_TEMP/deps"
       - run: ninja -k 0 -C build/native/core hakuxcore xboxrun
       - run: ANDROID_NDK="$ANDROID_HOME/ndk/$NDK" bash tools/native/app-libs.sh
-      - run: cd android && bash ./gradlew --no-daemon assembleDebug
+      - run: cd android && bash ./gradlew --no-daemon -Dorg.gradle.java.home="$JAVA_HOME" assembleDebug
