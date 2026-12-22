@@ -15,10 +15,13 @@ on Android, from the same sources. Android's behaviour does not change.
 |---|---|---|
 | 01 Platform seams in the native core | `linux/01-platform-seams` | builds for Android and Linux; not run on a device |
 | 02 Linux native host: `hakux`, CI | `linux/02-native-host` | builds, starts (its usage), host tests pass; no game run yet |
-| 03 Shared Kotlin module (`:shared`): the app's data, view models and screens | `linux/03-shared-app` | in work |
-| 04 Linux app (`:linuxApp`): supervisor, window, input, Java runtime, tarball | `linux/04-linux-shell` | in work |
+| 03 [Shared Kotlin module](03-shared-app.md) (`:shared`): the app's data, view models and screens | `linux/03-shared-app` | builds for Android and Linux, unit tests pass; the Android app not run since |
+| 04 [Linux app](04-linux-shell.md) (`:linuxApp`): supervisor, window, input, Java runtime, tarball | `linux/04-linux-shell` | builds, runs in CI without a display; not run on a device |
 | 05 [In-game menu](05-in-game.md), savestates, cheats, players and overlays, in the game program | `linux/05-in-game` | builds, host tests pass; not run on a device |
 | 06 Thimsy OS: package, emulator definitions, hotkey profile, Nano's paths | thimsy-os, `hakux-linux` | written, not compiled; waits for the first release |
+
+`linux/06-release` has them all together. A tag `linux-v<version>` there makes the
+release that Thimsy OS's package pins (`.github/workflows/ci.yml`).
 
 They meet in [01-run-contract.md](01-run-contract.md). No device has shown a
 game yet; the display path below is the port's main risk.
