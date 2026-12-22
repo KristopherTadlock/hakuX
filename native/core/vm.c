@@ -42,8 +42,9 @@ bool nc_vm_init(NcVm *vm, uint32_t ram_size)
     vm->base = (uint8_t *)r + NC_GUARD;
 
     /* Guest RAM is memory the platform shares with the GPU when it gives
-     * its fd (an AHB's on Android, a dma-buf heap's on Linux: the GPU imports the same buffer: vertices, uploads and readbacks in place,
-     * as UMA allows), else a memfd. NC_RAM_MEMFD=1: the memfd (A/B). */
+     * its fd (an AHB's on Android, a dma-buf heap's on Linux: the GPU
+     * imports the same buffer: vertices, uploads and readbacks in place, as
+     * UMA allows), else a memfd. NC_RAM_MEMFD=1: the memfd (A/B). */
     const char *mf = getenv("NC_RAM_MEMFD");
     vm->ram_fd = mf && atoi(mf) ? -1 : hle_uma_ram_fd(ram_size);
     if (vm->ram_fd < 0) {
