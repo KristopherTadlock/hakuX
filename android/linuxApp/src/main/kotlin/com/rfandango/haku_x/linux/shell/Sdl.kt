@@ -19,7 +19,8 @@ internal object Sdl {
 
   external fun setTyping(on: Boolean)
 
-  external fun padInfo(id: Int): String?
+  /** The /dev/input node of the pad with SDL's id ("": it has none); null: it went. */
+  external fun padNode(id: Int): String?
 
   external fun scriptButton(button: Int, down: Boolean): Boolean
 

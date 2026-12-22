@@ -7,6 +7,7 @@ import com.rfandango.haku_x.linux.input.KeyTarget
 import com.rfandango.haku_x.linux.input.Keys
 import com.rfandango.haku_x.linux.input.TextInput
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.completeWith
 import sun.misc.Signal
 import java.io.File
 
@@ -17,7 +18,8 @@ import java.io.File
  */
 internal class Shell(private val makeApp: (Shell) -> ShellApp) {
   private val events = SdlEvents()
-  private val pads = LinkedHashMap<Int, PadInfo>()
+  /** The pads' nodes. */
+  private val pads = HashMap<Int, String>()
   private val textInput = TextInput(Sdl::setTyping)
   private val keys = Keys(Target())
 
@@ -55,6 +57,7 @@ internal class Shell(private val makeApp: (Shell) -> ShellApp) {
       while (exitCode == null) round()
       return exitCode!!
     } finally {
+      app.close()
       scene.close()
       window.close()
       Sdl.close()
@@ -110,15 +113,14 @@ internal class Shell(private val makeApp: (Shell) -> ShellApp) {
       }
       ShellEvent.REDRAW -> redraw = true
       ShellEvent.PAD -> {
-        val info = if (e.c == 1) Sdl.padInfo(e.a) else null
-        if (info == null) {
+        val node = if (e.c == 1) Sdl.padNode(e.a) else null
+        if (node == null) {
           pads -= e.a
           keys.gone(e.a, nowMs())
         } else {
-          val (device, vendor, product, name) = info.split('\t', limit = 4)
-          pads[e.a] = PadInfo(e.a, device, vendor.toInt(), product.toInt(), name)
+          pads[e.a] = node
         }
-        app.padsChanged(pads.values.toList())
+        app.padsChanged()
       }
       ShellEvent.BUTTON -> keys.button(e.a, e.b, e.c == 1, nowMs())
       ShellEvent.AXIS -> {
@@ -142,7 +144,9 @@ internal class Shell(private val makeApp: (Shell) -> ShellApp) {
 
     override fun key(key: Key, down: Boolean) = scene.key(key, down)
 
-    override fun moveFocus(direction: FocusDirection) = scene.moveFocus(direction)
+    override fun moveFocus(direction: FocusDirection) {
+      if (!scene.takeFocus()) app.moveFocus(direction)
+    }
 
     override fun back() {
       if (!app.back()) exit(0)

@@ -18,13 +18,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.platform.Font
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.rfandango.haku_x.linux.shell.PadInfo
 import com.rfandango.haku_x.linux.shell.Shell
 import com.rfandango.haku_x.linux.shell.ShellApp
 import java.io.File
@@ -32,9 +34,11 @@ import java.io.File
 /** Until the shared screens (03-shared-app.md) are here. */
 internal class PlaceholderApp(private val shell: Shell) : ShellApp {
   private var pads by mutableIntStateOf(0)
+  private var focus: FocusManager? = null
 
   @Composable
   override fun Content() {
+    focus = LocalFocusManager.current
     val font = remember { FontFamily(Font(File(System.getProperty("hakux.install"), "share/hakux/fonts/ui.ttf"))) }
     val style = TextStyle(color = Color.White, fontSize = 20.sp, fontFamily = font)
     var pressed by remember { mutableIntStateOf(0) }
@@ -43,7 +47,7 @@ internal class PlaceholderApp(private val shell: Shell) : ShellApp {
       Modifier.fillMaxSize().background(Color(0xFF101810)).padding(24.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      BasicText("hakuX, $pads gamepads", style = style)
+      BasicText("hakuX, gamepads changed $pads times", style = style)
       for (i in 1..4) {
         val source = remember { MutableInteractionSource() }
         val focused by source.collectIsFocusedAsState()
@@ -60,11 +64,15 @@ internal class PlaceholderApp(private val shell: Shell) : ShellApp {
 
   override fun back() = false
 
-  override fun padButton(pad: PadInfo, button: Int, down: Boolean) = false
+  override fun padButton(node: String, button: Int, down: Boolean) = false
 
-  override fun padAxis(pad: PadInfo, axis: Int, value: Float) = false
+  override fun padAxis(node: String, axis: Int, value: Float) = false
 
-  override fun padsChanged(pads: List<PadInfo>) {
-    this.pads = pads.size
+  override fun padsChanged() {
+    pads++
   }
+
+  override fun moveFocus(direction: FocusDirection) = focus?.moveFocus(direction) == true
+
+  override fun close() {}
 }

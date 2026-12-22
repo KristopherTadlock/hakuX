@@ -341,18 +341,12 @@ JNIEXPORT void JNICALL FN(setTyping)(JNIEnv *env, jobject thiz, jboolean on)
 
 /* ---- the gamepads ---- */
 
-/* "device path \t vendor \t product \t name" of the pad with SDL's id; null: it went. */
-JNIEXPORT jstring JNICALL FN(padInfo)(JNIEnv *env, jobject thiz, jint id)
+/* The /dev/input node of the pad with SDL's id, "" for one without; null: it went. */
+JNIEXPORT jstring JNICALL FN(padNode)(JNIEnv *env, jobject thiz, jint id)
 {
     SDL_GameController *p = SDL_GameControllerFromInstanceID(id);
-    if (!p) {
-        return NULL;
-    }
-    const char *path = SDL_GameControllerPath(p), *name = SDL_GameControllerName(p);
-    char s[1024];
-    snprintf(s, sizeof(s), "%s\t%d\t%d\t%s", path ? path : "", SDL_GameControllerGetVendor(p),
-             SDL_GameControllerGetProduct(p), name ? name : "");
-    return (*env)->NewStringUTF(env, s);
+    const char *path = p ? SDL_GameControllerPath(p) : NULL;
+    return p ? (*env)->NewStringUTF(env, path ? path : "") : NULL;
 }
 
 /* A pad that isn't there, for scripted runs (Script.kt): its button down or up. */

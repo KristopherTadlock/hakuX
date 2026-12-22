@@ -84,10 +84,11 @@ internal class SceneHost(screen: Screen, textInput: TextInput, onInvalidate: () 
     return scene.sendKeyEvent(KeyEvent(key, if (down) KeyEventType.KeyDown else KeyEventType.KeyUp))
   }
 
-  /** The focus to the next thing in a direction; to the first one, where nothing has it. */
-  fun moveFocus(direction: FocusDirection) {
+  /** Gives the focus to the first thing where nothing has it; whether that was so. */
+  fun takeFocus(): Boolean {
+    mode = InputMode.Keyboard
     val focus = scene.focusManager
-    if (focus.hasFocus) focus.moveFocus(direction) else focus.takeFocus(FocusDirection.Next)
+    return !focus.hasFocus && focus.takeFocus(FocusDirection.Next)
   }
 
   /** A finger at a place of the picture (0..1): 0 down, 1 moved, 2 up. */
