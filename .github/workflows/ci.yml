@@ -90,7 +90,6 @@ jobs:
           cmake --install build/linux --strip --prefix "$RUNNER_TEMP/out/game"
           cp -L "$RUNNER_TEMP/prefix/lib/libSDL3.so.0" "$RUNNER_TEMP/out/"
           cp -r "$RUNNER_TEMP/deps/roboto" "$RUNNER_TEMP/out/"
-          if [ -d "$RUNNER_TEMP/deps/stb" ]; then install -D "$RUNNER_TEMP/deps/stb/LICENSE" "$RUNNER_TEMP/out/stb/LICENSE"; fi
           tar -C "$RUNNER_TEMP/out" -cf native-linux.tar .
       - uses: actions/upload-artifact@v4
         with:

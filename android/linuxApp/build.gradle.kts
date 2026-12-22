@@ -153,8 +153,6 @@ val dist by tasks.registering {
     licence(repo.resolve("LICENSE"), "hakux")
     licence(font.resolve("OFL.txt"), "roboto")
     licence(runtime.resolve("legal/java.base/LICENSE"), "gpl-2.0-classpath")
-    // the in-game menu's text drawing, in a tree that has it
-    given("hakux.deps").resolve("stb/LICENSE").takeIf(File::exists)?.let { licence(it, "stb") }
 
     for (m in repo.resolve("mods").listFiles()!!) if (m.isDirectory) put(m, "$share/mods/${m.name}")
     val commit = output("git", "rev-parse", "HEAD").trim()
