@@ -13,4 +13,6 @@ dependencyResolutionManagement {
   }
 }
 rootProject.name = "hakuX"
-include(":app")
+// Linux's app needs no Android SDK: -Phakux.linux=true leaves Android's out
+if (providers.gradleProperty("hakux.linux").orNull != "true") include(":app")
+include(":linuxApp")
