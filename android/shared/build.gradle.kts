@@ -172,7 +172,7 @@ kotlin {
         api(compose.ui)
         api(compose.foundation)
         api(compose.material3)
-        api(compose.materialIconsCore)
+        api("org.jetbrains.compose.material:material-icons-core:1.7.3")
         api("org.jetbrains.androidx.navigation:navigation-compose:2.9.0-beta03")
         api("org.jetbrains.androidx.lifecycle:lifecycle-viewmodel-compose:2.9.1")
         api("org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
