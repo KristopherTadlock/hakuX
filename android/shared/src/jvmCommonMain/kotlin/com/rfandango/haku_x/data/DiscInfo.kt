@@ -40,7 +40,7 @@ data class DiscInfo(
  * an icon. Entries for images no longer in the library go (retainOnly).
  */
 class DiscInfoCache(private val platform: AppPlatform) {
-  private val dir = File(app.filesDir, "disc_info")
+  private val dir = File(platform.filesDir, "disc_info")
 
   /** The info read before, or null when this disc hasn't been read yet. */
   fun cached(game: Game): DiscInfo? {
