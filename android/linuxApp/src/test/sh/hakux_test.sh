@@ -116,7 +116,12 @@ touch -d @1700000001 "$app/lib/app/b.jar"
 second=$(archive)
 is "a jar with another time: the cache's" 1 "$(grep -c '^|-XX:+Auto.*=home/cache/' <<< "$second")"
 is "jars with other times: another archive in the cache" 1 "$([ "$first" != "$second" ]; echo $((1 - $?)))"
-touch -d @1700000001 "$app/lib/app/a.jar"
+touch -d @1700000000 "$app"/lib/app/*.jar
+mv "$app" "$work/moved"; app="$work/moved"
+moved=$(archive)
+is "the install moved: another archive in the cache" 1 "$([ "$first" != "$moved" ] && grep -c '=home/cache/' <<< "$moved")"
+mv "$app" "$work/an install"; app="$work/an install"
+touch -d @1700000001 "$app"/lib/app/*.jar
 is "all jars with another time: the cache's" 1 "$(archive | grep -c '=home/cache/')"
 touch -d @1700000000 "$app"/lib/app/*.jar
 is "the times put back: the release's" "$own" "$(archive)"

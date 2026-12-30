@@ -126,9 +126,9 @@ one, or sets it afterwards. The memory tiers all use the same archives.
 `bin/hakux` compares both before it starts Java. When they differ, or there is no
 archive, it does without: a mode writes its own (`cache/classes-<mode>-<id>.jsa`)
 when it ends for the first time, and starts from it afterwards. The id is of
-`VERSION` and the jars' times; archives with another id are deleted, and all of
-them where the release's are used. The first end of each mode takes that much
-longer.
+`VERSION`, the install's folder and the jars' times; archives with another id are
+deleted, and all of them where the release's are used. The first end of each mode
+takes that much longer.
 
 Measured in CI (an Arm server, software OpenGL ES, the placeholder screen at
 640x480): the first frame after 5.1 s without the archive and 0.54 s with it, then 183 MB PSS,

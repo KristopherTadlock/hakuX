@@ -218,11 +218,11 @@ static uint32_t hash(uint32_t h, const char *text)
 }
 
 /* The app's jars, and what a class archive's use hangs on: Java refuses one
- * made when a jar had another time. */
+ * made when a jar had another folder or time. */
 typedef struct Jars {
     char *path;                         /* the class path */
     long long time;                     /* every jar's time; -1: they differ */
-    uint32_t id;                        /* of the install (its version and commit) and the times */
+    uint32_t id;                        /* of the install (its version, commit and folder) and the times */
 } Jars;
 
 /* Every jar of lib/app, by name: a class archive is only good for the same
@@ -234,7 +234,7 @@ static Jars read_jars(void)
     char *dir = str("%s/lib/app", g_app);
     struct dirent **e = NULL;
     const int n = scandir(dir, &e, is_jar, alphasort);
-    Jars j = { str("%s", ""), -1, hash(2166136261u, text ? text : "dev") };
+    Jars j = { str("%s", ""), -1, hash(hash(2166136261u, text ? text : "dev"), g_app) };
     for (int i = 0; i < n; i++) {
         char *jar = str("%s/%s", dir, e[i]->d_name);
         char *more = str("%s%s%s", j.path, i ? ":" : "", jar);
