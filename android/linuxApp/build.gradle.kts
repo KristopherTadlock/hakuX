@@ -51,8 +51,8 @@ fun output(vararg command: String, dir: File = repo): String {
   return out
 }
 
-/** The app's version, Android's too. */
-val versionName = Regex("""versionName = "(.+?)"""").find(rootDir.resolve("app/build.gradle.kts").readText())!!.groupValues[1]
+/** The app's version, Android's too, and which Linux release of it this is: Linux fixes come between two versions. */
+val versionName = Regex("""versionName = "(.+?)"""").find(rootDir.resolve("app/build.gradle.kts").readText())!!.groupValues[1] + "-2"
 
 val nativeBuild = layout.buildDirectory.dir("native")
 

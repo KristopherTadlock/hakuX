@@ -192,7 +192,12 @@ jobs:
           cat > notes.md <<EOF
           hakuX $version for arm64 Linux handhelds with no window system, made for Thimsy OS
           from this fork. Not an official hakuX release. It is built and tested without a
-          display; no device has run it yet.
+          display. Of 1.3.0, OutRun 2, Jet Set Radio Future and Halo 2 have started on one device,
+          an Anbernic RG ARC-D; this release has run on none yet.
+
+          New since 1.3.0: Java's class archives come with it, so the first start does not make them;
+          games start on Vulkan 1.3 drivers without descriptor indexing (Mali-G52 with PanVK); a disc
+          without a cover shows its numbers in the app's own font.
 
           It needs glibc 2.39, SDL2, EGL and OpenGL ES, and a Vulkan 1.1 driver with
           VK_EXT_image_drm_format_modifier and VK_EXT_external_memory_dma_buf.
