@@ -82,6 +82,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.SystemFontFamily
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -291,7 +292,10 @@ private fun GameList(
   val shape = remember { RoundedCornerShape(12.dp) }
   val iconShape = ThumbnailShape
   val titleStyle = MaterialTheme.typography.titleMedium.copy(color = colors.onSurface)
-  val idStyle = SMALL_PRINT.copy(fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
+  // The app's own font where it brings one (Linux): a system without a monospaced font has none to give,
+  // and Compose ends the app then. Android has one.
+  val ownFont = MaterialTheme.typography.bodySmall.fontFamily.takeIf { it != null && it !is SystemFontFamily }
+  val idStyle = SMALL_PRINT.copy(fontFamily = ownFont ?: FontFamily.Monospace, color = colors.onSurfaceVariant)
   LazyVerticalGrid(
     columns = GridCells.Fixed(if (landscape) 2 else 1),
     modifier = Modifier.fillMaxSize(),
