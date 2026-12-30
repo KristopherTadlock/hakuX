@@ -110,6 +110,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ninja-build pkg-config libsdl2-dev libegl1 libgles2 libgl1-mesa-dri
+          sudo install -d -o "$USER" /usr/lib/hakux     # where the class archives are made and tried
       - uses: actions/download-artifact@v4
         with:
           name: hakux-game-linux-arm64
