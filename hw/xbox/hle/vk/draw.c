@@ -499,12 +499,16 @@ static void push_block(VkCommandBuffer cb, const HleFfPush *pc)
 
 static guint fx_hash(gconstpointer k)
 {
+    /* by words: every draw looks its set up, and a slow core felt the bytes */
+    HLE_BUILD_BUG_ON(sizeof(FixedKey) % 8);
     const uint8_t *b = k;
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < sizeof(FixedKey); i++) {
-        h = (h ^ b[i]) * 16777619u;
+    uint64_t h = 0xCBF29CE484222325ull, w;
+    for (size_t i = 0; i < sizeof(FixedKey); i += 8) {
+        memcpy(&w, b + i, 8);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
     }
-    return h;
+    return (guint)h;
 }
 
 static gboolean fx_equal(gconstpointer a, gconstpointer b)

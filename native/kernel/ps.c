@@ -412,8 +412,8 @@ void nc_ps_schedule(NcKernel *k, NcFrame *f)
         if (k->resume_first && k->resume_first->state == NC_T_READY && !k->in_isr) {
             next = k->resume_first;
         } else {
-            for (unsigned n = 0; n < NC_MAX_THREADS; n++) {
-                NcThread *t = &k->threads[(start + n) % NC_MAX_THREADS];
+            for (unsigned n = 0; n < k->threads_hi; n++) {
+                NcThread *t = &k->threads[(start + n) % k->threads_hi];
                 if (t->state != NC_T_READY || t->suspend) {
                     continue;
                 }

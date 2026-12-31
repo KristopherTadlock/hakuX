@@ -13,6 +13,7 @@
  * host stores by guest VA report themselves (hle_va_store).
  */
 #include "native/hle/hle_native.h"
+#include "native/hle/pagescan.h"
 
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/mem/barrier.h"
@@ -119,21 +120,17 @@ static uint64_t ram_end(uint32_t pa, uint32_t len)
 static bool protect_runs(uint32_t pa, uint32_t len, bool ro)
 {
     bool any = false;
-    const uint64_t end = ram_end(pa, len);
-    uint32_t run_pa = 0, run_n = 0;
-    for (uint64_t a = pa & ~(uint64_t)(NC_PAGE - 1); a < end; a += NC_PAGE) {
-        if (g_vm->wp[a / NC_PAGE] == ro) {
-            nc_vm_protect_pages(g_vm, run_pa, run_n, ro);
-            run_n = 0;
-            continue;
+    const uint8_t *wp = g_vm->wp;
+    const uint64_t end = (ram_end(pa, len) + NC_PAGE - 1) / NC_PAGE;
+    for (uint64_t p = pa / NC_PAGE; (p = nc_page_skip(wp, p, end, ro)) < end;) {
+        uint32_t n = 1;
+        while (p + n < end && __atomic_load_n(&wp[p + n], __ATOMIC_ACQUIRE) != ro) {
+            n++;
         }
+        nc_vm_protect_pages(g_vm, (uint32_t)(p * NC_PAGE), n, ro);
         any = true;
-        if (!run_n) {
-            run_pa = (uint32_t)a;
-        }
-        run_n++;
+        p += n;
     }
-    nc_vm_protect_pages(g_vm, run_pa, run_n, ro);
     return any;
 }
 
@@ -141,14 +138,16 @@ static bool protect_runs(uint32_t pa, uint32_t len, bool ro)
 static bool hdirty_take(uint32_t pa, uint32_t len, bool clear)
 {
     bool any = false;
-    const uint64_t end = ram_end(pa, len);
-    for (uint64_t a = pa & ~(uint64_t)(NC_PAGE - 1); g_hdirty && a < end; a += NC_PAGE) {
-        if (__atomic_load_n(&g_hdirty[a / NC_PAGE], __ATOMIC_ACQUIRE)) {
-            any = true;
-            if (clear) {
-                __atomic_store_n(&g_hdirty[a / NC_PAGE], 0, __ATOMIC_RELEASE);
-            }
+    if (!g_hdirty) {
+        return false;
+    }
+    const uint64_t end = (ram_end(pa, len) + NC_PAGE - 1) / NC_PAGE;
+    for (uint64_t p = pa / NC_PAGE; (p = nc_page_skip(g_hdirty, p, end, 0)) < end; p++) {
+        any = true;
+        if (!clear) {
+            break;
         }
+        __atomic_store_n(&g_hdirty[p], 0, __ATOMIC_RELEASE);
     }
     return any;
 }

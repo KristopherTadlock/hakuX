@@ -10,6 +10,23 @@ if(NOT EXISTS "${HAKUX_FEX_DIR}/CMakeLists.txt")
     "(and its submodules, android/README.md), or set HAKUX_FEX_DIR")
 endif()
 
+# This fork's changes to it (native/fex-patches/README.md), once each. (No
+# GIT_DIR: as plain files, whoever owns the checkout.)
+file(GLOB NC_FEX_PATCHES CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../fex-patches/*.patch")
+find_program(NC_GIT git REQUIRED)
+foreach(p IN LISTS NC_FEX_PATCHES)
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env GIT_DIR=none "${NC_GIT}" apply --reverse --check "${p}" WORKING_DIRECTORY "${HAKUX_FEX_DIR}"
+    RESULT_VARIABLE nc_missing OUTPUT_QUIET ERROR_QUIET)
+  if(nc_missing)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env GIT_DIR=none "${NC_GIT}" apply "${p}" WORKING_DIRECTORY "${HAKUX_FEX_DIR}"
+      RESULT_VARIABLE nc_failed ERROR_VARIABLE nc_why)
+    if(nc_failed)
+      message(FATAL_ERROR "${p} does not apply to ${HAKUX_FEX_DIR}:\n${nc_why}")
+    endif()
+    message(STATUS "FEX: applied ${p}")
+  endif()
+endforeach()
+
 # FEXCore only. No thunks, tests, FEXConfig, telemetry, glibc jemalloc,
 # vixl or LTO; FEX's own allocator (rpmalloc) stays on.
 set(ENABLE_FEX_ALLOCATOR        ON      CACHE BOOL   "" FORCE)

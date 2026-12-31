@@ -446,7 +446,7 @@ uint64_t nc_ke_check_waits(NcKernel *k)
 {
     const uint64_t now = nc_ke_now_ns();
     uint64_t earliest = 0;
-    for (unsigned i = 0; i < NC_MAX_THREADS; i++) {
+    for (unsigned i = 0; i < k->threads_hi; i++) {
         NcThread *t = &k->threads[i];
         if (t->state != NC_T_WAITING) {
             continue;
@@ -473,7 +473,7 @@ uint64_t nc_ke_check_waits(NcKernel *k)
 static void signaled(NcKernel *k)
 {
     nc_ke_check_waits(k);
-    for (unsigned i = 0; i < NC_MAX_THREADS; i++) {
+    for (unsigned i = 0; i < k->threads_hi; i++) {
         if (k->threads[i].state == NC_T_READY && k->current && k->threads[i].priority > k->current->priority) {
             k->resched = true;
             return;

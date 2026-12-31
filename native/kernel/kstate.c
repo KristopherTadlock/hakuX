@@ -172,6 +172,7 @@ bool nc_thrd_state_load(NcRd *r, unsigned v)
         free(k->threads[i].apcs);
     }
     memset(k->threads, 0, sizeof(k->threads));
+    k->threads_hi = 0;
     NcThreadRefs refs = {-1, -1, -1, -1, -1, -1, NC_STATE_AT_ENTRY};
     nc_rec_get(r, &nc_rec_NcThreadRefs, &refs, v);
     const uint32_t n = nc_rd_u32(r);
@@ -184,6 +185,9 @@ bool nc_thrd_state_load(NcRd *r, unsigned v)
             return false;
         }
         NcThread *t = &k->threads[i];
+        if (i + 1 > k->threads_hi) {
+            k->threads_hi = i + 1;
+        }
         nc_rec_get(r, &nc_rec_NcThread, t, v);
         NcCpuState cs = {0};
         nc_rec_get(r, &nc_rec_NcCpuState, &cs, v);
