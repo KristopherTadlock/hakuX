@@ -600,7 +600,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     val overlay = OnScreenController(this).apply {
       layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
     }
-    overlay.setControllerListener(OverlayBridge())
     overlay.onMenuButtonTapped = { showMenu() }
     overlay.drawGate = overlayPacer::mayDraw
     mLayout?.addView(overlay)
@@ -982,65 +981,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     updateControllerVisibility()
   }
 
-  /** The on-screen controller's whole state, sent to the core on every change. */
-  private class OverlayBridge : OnScreenController.ControllerListener {
-    private var buttons = 0
-    private var analog = 0
-    private var lt = 0f
-    private var rt = 0f
-    private var lx = 0f
-    private var ly = 0f
-    private var rx = 0f
-    private var ry = 0f
-
-    override fun onButtonPressed(button: OnScreenController.Button) = set(button, true)
-    override fun onButtonReleased(button: OnScreenController.Button) = set(button, false)
-
-    override fun onStickMoved(stick: OnScreenController.Stick, x: Float, y: Float) {
-      if (stick == OnScreenController.Stick.LEFT) { lx = x; ly = y } else { rx = x; ry = y }
-      send()
-    }
-
-    override fun onStickPressed(stick: OnScreenController.Stick) =
-      bit(if (stick == OnScreenController.Stick.LEFT) PAD_LTHUMB else PAD_RTHUMB, true)
-
-    override fun onStickReleased(stick: OnScreenController.Stick) =
-      bit(if (stick == OnScreenController.Stick.LEFT) PAD_LTHUMB else PAD_RTHUMB, false)
-
-    private fun set(button: OnScreenController.Button, down: Boolean) {
-      when (button) {
-        OnScreenController.Button.A -> analogBit(0, down)
-        OnScreenController.Button.B -> analogBit(1, down)
-        OnScreenController.Button.X -> analogBit(2, down)
-        OnScreenController.Button.Y -> analogBit(3, down)
-        OnScreenController.Button.BLACK -> analogBit(4, down)
-        OnScreenController.Button.WHITE -> analogBit(5, down)
-        OnScreenController.Button.LEFT_TRIGGER -> { lt = if (down) 1f else 0f; send() }
-        OnScreenController.Button.RIGHT_TRIGGER -> { rt = if (down) 1f else 0f; send() }
-        OnScreenController.Button.DPAD_UP -> bit(PAD_UP, down)
-        OnScreenController.Button.DPAD_DOWN -> bit(PAD_DOWN, down)
-        OnScreenController.Button.DPAD_LEFT -> bit(PAD_LEFT, down)
-        OnScreenController.Button.DPAD_RIGHT -> bit(PAD_RIGHT, down)
-        OnScreenController.Button.START -> bit(PAD_START, down)
-        OnScreenController.Button.BACK -> bit(PAD_BACK, down)
-        OnScreenController.Button.LEFT_STICK_BUTTON -> bit(PAD_LTHUMB, down)
-        OnScreenController.Button.RIGHT_STICK_BUTTON -> bit(PAD_RTHUMB, down)
-      }
-    }
-
-    private fun analogBit(i: Int, down: Boolean) {
-      analog = if (down) analog or (1 shl i) else analog and (1 shl i).inv()
-      send()
-    }
-
-    private fun bit(mask: Int, down: Boolean) {
-      buttons = if (down) buttons or mask else buttons and mask.inv()
-      send()
-    }
-
-    private fun send() = nativeSetOverlayPad(buttons, analog, lx, ly, rx, ry, lt, rt)
-  }
-
   companion object {
     private const val TAG = "hakuX-native"
     /* save state, load state, fast forward: the keys Thimsy sends every emulator */
@@ -1054,16 +994,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     const val EXTRA_LOADSTATE = "loadstate"
     /** RelaunchActivity: the game started again from the start (no launch data, no savestate). */
     const val EXTRA_RESTART = "restart"
-
-    /* native/dev/usb.h NC_PAD_* */
-    private const val PAD_UP = 0x01
-    private const val PAD_DOWN = 0x02
-    private const val PAD_LEFT = 0x04
-    private const val PAD_RIGHT = 0x08
-    private const val PAD_START = 0x10
-    private const val PAD_BACK = 0x20
-    private const val PAD_LTHUMB = 0x40
-    private const val PAD_RTHUMB = 0x80
 
     private const val FPS_INTERVAL_MS = 500L
     /** The FPS and stutter lines' update held back (OverlayPacer): tried again this soon. */
@@ -1130,11 +1060,6 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /** The cached shaders' build before the game: {built, to build}, {0, 0} when none runs. */
     @JvmStatic
     external fun nativeGetShaderBuild(): IntArray?
-
-    @JvmStatic
-    external fun nativeSetOverlayPad(
-      buttons: Int, analogMask: Int, lx: Float, ly: Float, rx: Float, ry: Float, lt: Float, rt: Float,
-    )
 
     /** A player's Duke from its physical controller (PadRouter): NC_PAD_* buttons, analog bytes, sticks. */
     @JvmStatic

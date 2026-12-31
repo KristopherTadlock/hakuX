@@ -11,6 +11,7 @@
 #include "native/app/app.h"
 #include "native/app/pad_sdl.h"
 #include "native/app/session.h"
+#include "native/app/touch_pad.h"
 #include "native/core/cheats.h"
 #include "native/dev/usb.h"
 #include "native/net/net.h"
@@ -21,27 +22,141 @@
 #include <SDL3/SDL_main.h>
 #include <jni.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include "hw/xbox/hle/prop.h"
 
 #define EXPORT __attribute__((visibility("default")))
 
-EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nativeSetOverlayPad(
-    JNIEnv *env, jclass cls, jint buttons, jint analog_mask, jfloat lx, jfloat ly, jfloat rx, jfloat ry,
-    jfloat lt, jfloat rt)
+/* The on-screen controller (touch_pad.c; overlay/NativePad.kt), on the UI
+ * thread: what its fingers hold goes to player 1. */
+static TouchPad g_touch;
+
+__attribute__((constructor)) static void touch_start(void)
 {
-    NcPadState s = {0};
-    s.buttons = (uint16_t)buttons;
-    for (unsigned i = 0; i < 6; i++) {
-        s.analog[i] = analog_mask & (1 << i) ? 0xFF : 0;
+    tp_init(&g_touch);
+}
+
+static void touch_send(void)
+{
+    static NcPadState s_was;
+    NcPadState s;
+    tp_state(&g_touch, &s);
+    if (memcmp(&s, &s_was, sizeof(s))) {
+        s_was = s;
+        nc_session_set_overlay(&s);
     }
-    s.analog[6] = (uint8_t)(lt * 255.0f);
-    s.analog[7] = (uint8_t)(rt * 255.0f);
-    s.lx = (int16_t)(lx * 32767.0f);
-    s.ly = (int16_t)(-ly * 32767.0f); /* screen down is stick down */
-    s.rx = (int16_t)(rx * 32767.0f);
-    s.ry = (int16_t)(-ry * 32767.0f);
-    nc_session_set_overlay(&s);
+}
+
+static jint touch_did(unsigned did)
+{
+    touch_send();
+    return (jint)did;
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_size(JNIEnv *env, jclass cls, jfloat w, jfloat h, jfloat density, jfloat slop)
+{
+    tp_size(&g_touch, w, h, density, slop);
+}
+
+EXPORT JNIEXPORT jboolean JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_load(JNIEnv *env, jclass cls, jstring json)
+{
+    const char *s = (*env)->GetStringUTFChars(env, json, NULL);
+    const bool ok = s && tp_load_json(&g_touch, s);
+    if (s) {
+        (*env)->ReleaseStringUTFChars(env, json, s);
+    }
+    return ok;
+}
+
+EXPORT JNIEXPORT jstring JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_save(JNIEnv *env, jclass cls)
+{
+    char s[2048];
+    return tp_save_json(&g_touch, s, sizeof(s)) ? (*env)->NewStringUTF(env, s) : NULL;
+}
+
+EXPORT JNIEXPORT jint JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_down(JNIEnv *env, jclass cls, jint finger, jfloat x, jfloat y)
+{
+    return touch_did(tp_down(&g_touch, finger, x, y));
+}
+
+EXPORT JNIEXPORT jint JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_move(JNIEnv *env, jclass cls, jint finger, jfloat x, jfloat y)
+{
+    return touch_did(tp_move(&g_touch, finger, x, y));
+}
+
+EXPORT JNIEXPORT jint JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_up(JNIEnv *env, jclass cls, jint finger)
+{
+    return touch_did(tp_up(&g_touch, finger));
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_release(JNIEnv *env, jclass cls)
+{
+    tp_release(&g_touch);
+    touch_send();
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_mode(JNIEnv *env, jclass cls, jboolean minimal, jboolean jewel_hidden, jboolean editing)
+{
+    tp_mode(&g_touch, minimal, jewel_hidden, editing);
+    touch_send();
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_look(JNIEnv *env, jclass cls, jfloatArray out)
+{
+    jfloat v[TP_COUNT * 10];
+    for (int i = 0; i < TP_COUNT; i++) {
+        const TpControl *c = &g_touch.c[i];
+        const int stick = i == TP_RIGHT_STICK;
+        const bool is_stick = i == TP_LEFT_STICK || i == TP_RIGHT_STICK;
+        jfloat *o = &v[i * 10];
+        o[0] = c->cx;
+        o[1] = c->cy;
+        o[2] = c->r;
+        o[3] = c->visible;
+        o[4] = c->opacity;
+        o[5] = tp_pressed(&g_touch, (TpId)i);
+        o[6] = is_stick ? g_touch.stick[stick][0] : 0;
+        o[7] = is_stick ? g_touch.stick[stick][1] : 0;
+        o[8] = i == TP_DPAD ? (jfloat)g_touch.dpad : 0;
+        o[9] = tp_off(&g_touch, (TpId)i);
+    }
+    (*env)->SetFloatArrayRegion(env, out, 0, TP_COUNT * 10, v);
+}
+
+EXPORT JNIEXPORT jint JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_selected(JNIEnv *env, jclass cls)
+{
+    return g_touch.selected;
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_resize(JNIEnv *env, jclass cls, jfloat factor)
+{
+    tp_resize(&g_touch, factor);
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_toggleVisible(JNIEnv *env, jclass cls)
+{
+    tp_toggle_visible(&g_touch);
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_changeOpacity(JNIEnv *env, jclass cls, jfloat delta)
+{
+    tp_change_opacity(&g_touch, delta);
+}
+
+EXPORT JNIEXPORT void JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_reset(JNIEnv *env, jclass cls)
+{
+    tp_reset(&g_touch);
+}
+
+EXPORT JNIEXPORT jint JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_scalePercent(JNIEnv *env, jclass cls)
+{
+    return tp_scale_percent(&g_touch);
+}
+
+EXPORT JNIEXPORT jint JNICALL Java_com_rfandango_haku_1x_overlay_NativePad_opacityPercent(JNIEnv *env, jclass cls)
+{
+    return tp_opacity_percent(&g_touch);
 }
 
 /* The players with a controller (bit n: player n + 1): plugged in and pulled
