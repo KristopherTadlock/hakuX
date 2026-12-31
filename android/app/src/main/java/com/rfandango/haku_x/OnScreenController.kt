@@ -18,6 +18,7 @@ import com.rfandango.haku_x.overlay.ControlId
 import com.rfandango.haku_x.overlay.ControlKind
 import com.rfandango.haku_x.overlay.ControlPainter
 import com.rfandango.haku_x.overlay.ControlSpec
+import com.rfandango.haku_x.overlay.NativePad
 import com.rfandango.haku_x.overlay.OverlayLayout
 import com.rfandango.haku_x.overlay.OverlayStore
 import kotlin.math.ceil

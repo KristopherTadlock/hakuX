@@ -38,7 +38,7 @@ static const char *pad(void *u, int i, const char **key, int *player)
     return i ? "Xbox Wireless Controller" : "Thimsy Gamepad";
 }
 static const UiHost k_host = { NULL, pause_it, yes, state, slot, load, slot, yes, cheats, cheat, set_cheat, pads, pad,
-                               none, yes, none };
+                               none, yes, none, NULL, NULL, NULL };
 
 /* The box or line over a made-up game frame. */
 static void shot(const char *name, int w, int h, const Canvas *c, int x, int y, bool dim)
