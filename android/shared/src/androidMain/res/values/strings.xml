@@ -191,6 +191,7 @@
   <string name="settings_aspect_4_3">4:3</string>
   <string name="settings_aspect_16_9">16:9 (widescreen games)</string>
   <string name="settings_aspect_stretch">Stretch to the screen</string>
+  <string name="settings_section_hacks">Hacks</string>
   <string name="settings_lines">Lines drawn</string>
   <string name="settings_lines_desc">Fewer lines are faster and less sharp. 480 draws the whole picture.</string>
   <string name="settings_cut_reflections">Leave out reflections</string>

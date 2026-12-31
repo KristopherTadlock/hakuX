@@ -309,44 +309,6 @@ fun SettingsScreen(
         },
         modifier = Modifier.clickable { scaleDialog = true },
       )
-      ListItem(
-        headlineContent = { Text(stringResource(R.string.settings_lines)) },
-        supportingContent = {
-          Text(
-            "$lines. " + stringResource(R.string.settings_lines_desc) + " " +
-              stringResource(R.string.settings_applies_next_start)
-          )
-        },
-        modifier = Modifier.clickable { linesDialog = true },
-      )
-      SwitchItem(
-        title = stringResource(R.string.settings_cut_reflections),
-        summary = stringResource(R.string.settings_cut_reflections_desc) + " " +
-          stringResource(R.string.settings_applies_next_start),
-        checked = cutReflections,
-        onChange = { cutReflections = it; prefs.cutReflections = it },
-      )
-      SwitchItem(
-        title = stringResource(R.string.settings_cut_shadows),
-        summary = stringResource(R.string.settings_cut_shadows_desc) + " " +
-          stringResource(R.string.settings_applies_next_start),
-        checked = cutShadows,
-        onChange = { cutShadows = it; prefs.cutShadows = it },
-      )
-      SwitchItem(
-        title = stringResource(R.string.settings_cut_lights),
-        summary = stringResource(R.string.settings_cut_lights_desc) + " " +
-          stringResource(R.string.settings_applies_next_start),
-        checked = cutLights,
-        onChange = { cutLights = it; prefs.cutLights = it },
-      )
-      SwitchItem(
-        title = stringResource(R.string.settings_cut_glow),
-        summary = stringResource(R.string.settings_cut_glow_desc) + " " +
-          stringResource(R.string.settings_applies_next_start),
-        checked = cutGlow,
-        onChange = { cutGlow = it; prefs.cutGlow = it },
-      )
       SwitchItem(
         title = stringResource(R.string.settings_fxaa),
         summary = stringResource(R.string.settings_fxaa_desc) + " " +
@@ -385,6 +347,46 @@ fun SettingsScreen(
           modifier = Modifier.clickable(enabled = drivers.customDrivers, onClick = onGpuDriver),
         )
       }
+
+      Section(stringResource(R.string.settings_section_hacks))
+      ListItem(
+        headlineContent = { Text(stringResource(R.string.settings_lines)) },
+        supportingContent = {
+          Text(
+            "$lines. " + stringResource(R.string.settings_lines_desc) + " " +
+              stringResource(R.string.settings_applies_next_start)
+          )
+        },
+        modifier = Modifier.clickable { linesDialog = true },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_reflections),
+        summary = stringResource(R.string.settings_cut_reflections_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutReflections,
+        onChange = { cutReflections = it; prefs.cutReflections = it },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_shadows),
+        summary = stringResource(R.string.settings_cut_shadows_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutShadows,
+        onChange = { cutShadows = it; prefs.cutShadows = it },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_lights),
+        summary = stringResource(R.string.settings_cut_lights_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutLights,
+        onChange = { cutLights = it; prefs.cutLights = it },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_glow),
+        summary = stringResource(R.string.settings_cut_glow_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutGlow,
+        onChange = { cutGlow = it; prefs.cutGlow = it },
+      )
 
       if (platform.updater != null) {
         Section(stringResource(R.string.settings_section_updates))
