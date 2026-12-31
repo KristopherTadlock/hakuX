@@ -79,6 +79,19 @@ typedef struct UiBox {
     int focus;                  /* an item, or n and up: a button; -1: nothing to choose */
 } UiBox;
 
+/* Where the open box's rows and buttons were drawn (draw.c), in its own
+ * pixels, for touch. */
+typedef struct UiHits {
+    UiBoxKind kind;             /* the box drawn; UI_BOX_NONE: none */
+    float w, h;
+    int first, fit;             /* the rows shown */
+    float rows_y, row_h;
+    float button_x[2], button_w[2], button_y, button_h;
+    float delete_w;             /* a saved state's delete button, at its row's end; 0: none */
+} UiHits;
+
+typedef enum UiTouch { UI_TOUCH_DOWN, UI_TOUCH_MOVE, UI_TOUCH_UP } UiTouch;
+
 typedef struct UiMenu {
     const UiHost *host;
     UiRun *run;
@@ -91,6 +104,12 @@ typedef struct UiMenu {
     char toast[96];             /* a line for a moment; toasts: how many so far */
     unsigned toasts;
     unsigned serial;            /* changes with anything above */
+    struct {                    /* the finger down */
+        bool down, dragged;
+        float x0, y0;
+        int target, first;
+        UiBoxKind kind;
+    } touch;
 } UiMenu;
 
 void ui_menu_init(UiMenu *m, const UiHost *host, UiRun *run);
@@ -100,6 +119,14 @@ static inline bool ui_menu_open(const UiMenu *m)
 }
 /* A key; UI_MENU opens the menu, or goes back like UI_BACK. */
 void ui_menu_key(UiMenu *m, UiKey k);
+/* A finger at x, y of the drawn box (hits), as Android's dialogs take it: a
+ * tap on a row or a button chooses it, on a saved state's delete button asks
+ * to delete it, one outside the box goes back, a drag scrolls a long list. It
+ * acts when the finger is lifted. */
+void ui_menu_touch(UiMenu *m, const UiHits *hits, UiTouch t, float x, float y);
+/* A place on the panel (0..1) as one on the picture, `turn` quarters
+ * clockwise from the picture to the panel (kms_rules.h). */
+void ui_touch_turn(unsigned turn, float *x, float *y);
 /* host->save's end: err is why not, or NULL. */
 void ui_menu_saved(UiMenu *m, int slot, const char *err);
 /* The console at addr has this one's identity: said once a run. */

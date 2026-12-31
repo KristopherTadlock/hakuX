@@ -23,14 +23,51 @@ static struct {
 } g_kb[KEYBOARDS];
 static int g_n, g_watch = -1;
 
+#define SCREENS 2
+
+static struct {
+    int fd;
+    char name[32];
+    struct input_absinfo ax, ay;
+    int slot, x, y;
+    bool down, was;             /* as the last report said, and the one before */
+} g_ts[SCREENS];
+static int g_nts;
+
 static bool has(const unsigned char *bits, unsigned code)
 {
     return bits[code / 8] >> (code % 8) & 1;
 }
 
+/* fd is a touchscreen: kept. */
+static bool open_screen(int fd, const char *name)
+{
+    unsigned char prop[INPUT_PROP_MAX / 8 + 1] = { 0 }, abs[ABS_MAX / 8 + 1] = { 0 };
+    for (int i = 0; i < g_nts; i++) {
+        if (!strcmp(g_ts[i].name, name)) {
+            return false;
+        }
+    }
+    if (g_nts == SCREENS || ioctl(fd, EVIOCGPROP(sizeof(prop)), prop) < 0 || !has(prop, INPUT_PROP_DIRECT) ||
+        ioctl(fd, EVIOCGBIT(EV_ABS, sizeof(abs)), abs) < 0 || !has(abs, ABS_MT_POSITION_X) ||
+        ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &g_ts[g_nts].ax) < 0 ||
+        ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &g_ts[g_nts].ay) < 0 ||
+        g_ts[g_nts].ax.maximum <= g_ts[g_nts].ax.minimum || g_ts[g_nts].ay.maximum <= g_ts[g_nts].ay.minimum) {
+        return false;
+    }
+    g_ts[g_nts].fd = fd;
+    strcpy(g_ts[g_nts].name, name);
+    g_ts[g_nts].slot = 0;
+    g_ts[g_nts].x = g_ts[g_nts].ax.value;
+    g_ts[g_nts].y = g_ts[g_nts].ay.value;
+    g_ts[g_nts].down = g_ts[g_nts].was = false;
+    g_nts++;
+    return true;
+}
+
 static void open_one(const char *name)
 {
-    if (strncmp(name, "event", 5) || strlen(name) >= sizeof(g_kb[0].name) || g_n == KEYBOARDS) {
+    if (strncmp(name, "event", 5) || strlen(name) >= sizeof(g_kb[0].name)) {
         return;
     }
     for (int i = 0; i < g_n; i++) {
@@ -44,8 +81,11 @@ static void open_one(const char *name)
     if (fd < 0) {
         return;                         /* not ours to read (yet: its attributes' change comes) */
     }
+    if (open_screen(fd, name)) {
+        return;
+    }
     unsigned char bits[KEY_MAX / 8 + 1] = { 0 };
-    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) < 0 ||
+    if (g_n == KEYBOARDS || ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(bits)), bits) < 0 ||
         !(has(bits, KEY_ESC) || has(bits, KEY_BACK) || has(bits, KEY_MENU))) {
         close(fd);
         return;
@@ -103,7 +143,45 @@ static int hotkey_of(unsigned code)
     return code == KEY_F2 ? UI_SAVE : code == KEY_F4 ? UI_LOAD : code == KEY_F6 ? UI_FAST : -1;
 }
 
-void nc_keys_read(void (*key)(UiKey k))
+static float part(int v, const struct input_absinfo *a)
+{
+    const float f = (float)(v - a->minimum) / (float)(a->maximum - a->minimum);
+    return f < 0 ? 0 : f > 1 ? 1 : f;
+}
+
+static void read_screens(void (*touch)(UiTouch t, float x, float y))
+{
+    for (int i = 0; i < g_nts; i++) {
+        struct input_event ev[32];
+        ssize_t n;
+        while ((n = read(g_ts[i].fd, ev, sizeof(ev))) > 0) {
+            for (size_t k = 0; k < (size_t)n / sizeof(ev[0]); k++) {
+                const struct input_event *e = &ev[k];
+                if (e->type == EV_ABS && e->code == ABS_MT_SLOT) {
+                    g_ts[i].slot = e->value;
+                } else if (e->type == EV_ABS && g_ts[i].slot == 0) {
+                    if (e->code == ABS_MT_TRACKING_ID) {
+                        g_ts[i].down = e->value >= 0;
+                    } else if (e->code == ABS_MT_POSITION_X) {
+                        g_ts[i].x = e->value;
+                    } else if (e->code == ABS_MT_POSITION_Y) {
+                        g_ts[i].y = e->value;
+                    }
+                } else if (e->type == EV_SYN && e->code == SYN_REPORT && (g_ts[i].down || g_ts[i].was)) {
+                    touch(!g_ts[i].was ? UI_TOUCH_DOWN : g_ts[i].down ? UI_TOUCH_MOVE : UI_TOUCH_UP,
+                          part(g_ts[i].x, &g_ts[i].ax), part(g_ts[i].y, &g_ts[i].ay));
+                    g_ts[i].was = g_ts[i].down;
+                }
+            }
+        }
+        if (n < 0 && errno == ENODEV) {
+            close(g_ts[i].fd);
+            g_ts[i--] = g_ts[--g_nts];
+        }
+    }
+}
+
+void nc_keys_read(void (*key)(UiKey k), void (*touch)(UiTouch t, float x, float y))
 {
     _Alignas(struct inotify_event) char buf[2048];
     ssize_t n = g_watch >= 0 ? read(g_watch, buf, sizeof(buf)) : 0;
@@ -114,6 +192,7 @@ void nc_keys_read(void (*key)(UiKey k))
         }
         p += sizeof(*e) + e->len;
     }
+    read_screens(touch);
     for (int i = 0; i < g_n; i++) {
         struct input_event ev[32];
         while ((n = read(g_kb[i].fd, ev, sizeof(ev))) > 0) {

@@ -153,7 +153,7 @@ static void read_input(void)
     while (SDL_PollEvent(&ev)) {
         nc_pads_event(&ev);
     }
-    nc_keys_read(nc_ui_key);
+    nc_keys_read(nc_ui_key, nc_ui_touch);
     nc_pads_read(nc_ui_open(), nc_ui_key);
 }
 

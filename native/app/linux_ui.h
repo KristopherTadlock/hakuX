@@ -26,6 +26,8 @@ void nc_ui_start(struct HleWindow *win, const char *runfile, const char *hdd, co
 const UiRun *nc_ui_run(void);
 bool nc_ui_open(void);
 void nc_ui_key(UiKey k);
+/* A finger at x, y of the panel (0..1). */
+void nc_ui_touch(UiTouch t, float x, float y);
 /* Each pass of the main loop: what changed is drawn. */
 void nc_ui_tick(void);
 NcUiWant nc_ui_wants(void);

@@ -4,6 +4,7 @@
 #include "native/app/ui/menu.h"
 
 #include <stdarg.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -529,6 +530,95 @@ void ui_menu_key(UiMenu *m, UiKey k)
         }
         break;
     default:                            /* a hotkey */
+        break;
+    }
+}
+
+/* ---- touch ---- */
+
+/* A row (< n), a button (n and up), -1: the box, no target; -2: outside it. */
+static int hit(const UiMenu *m, const UiHits *h, float x, float y)
+{
+    if (x < 0 || y < 0 || x >= h->w || y >= h->h) {
+        return -2;
+    }
+    if (h->row_h > 0 && y >= h->rows_y && y < h->rows_y + (float)h->fit * h->row_h) {
+        const int i = h->first + (int)((y - h->rows_y) / h->row_h);
+        return i < m->box.n ? i : -1;
+    }
+    for (int i = 0; i < m->box.nbutton && i < 2; i++) {
+        if (y >= h->button_y && y < h->button_y + h->button_h && x >= h->button_x[i] &&
+            x < h->button_x[i] + h->button_w[i]) {
+            return m->box.n + i;
+        }
+    }
+    return -1;
+}
+
+void ui_menu_touch(UiMenu *m, const UiHits *h, UiTouch t, float x, float y)
+{
+    UiBox *b = &m->box;
+    if (t == UI_TOUCH_DOWN) {
+        m->touch.down = ui_menu_open(m) && b->focus >= 0 && h->kind == b->kind;
+        if (m->touch.down) {
+            m->touch.dragged = false;
+            m->touch.x0 = x;
+            m->touch.y0 = y;
+            m->touch.target = hit(m, h, x, y);
+            m->touch.first = h->first;
+            m->touch.kind = b->kind;
+            move(m, m->touch.target, m->touch.target >= 0);
+        }
+        return;
+    }
+    if (!m->touch.down || b->kind != m->touch.kind) {   /* another box since */
+        m->touch.down = false;
+        return;
+    }
+    const float slop = h->row_h / 3;
+    if (fabsf(x - m->touch.x0) > slop || fabsf(y - m->touch.y0) > slop) {
+        m->touch.dragged = true;
+    }
+    if (m->touch.dragged && h->fit < b->n && h->row_h > 0 && m->touch.target != -2) {
+        int first = m->touch.first + (int)lroundf((m->touch.y0 - y) / h->row_h);
+        first = first > b->n - h->fit ? b->n - h->fit : first;
+        first = first < 0 ? 0 : first;
+        move(m, first + h->fit / 2, true);              /* draw.c's first_row */
+    }
+    if (t != UI_TOUCH_UP) {
+        return;
+    }
+    m->touch.down = false;
+    if (m->touch.dragged || hit(m, h, x, y) != m->touch.target || m->touch.target == -1) {
+        return;
+    }
+    if (m->touch.target == -2) {
+        ui_menu_key(m, UI_BACK);
+        return;
+    }
+    move(m, m->touch.target, true);
+    const bool del = b->kind == UI_BOX_LOAD && m->touch.target < b->n && x >= h->w - h->delete_w &&
+                     m->item[m->touch.target].when;
+    ui_menu_key(m, del ? UI_DELETE : UI_OK);
+}
+
+void ui_touch_turn(unsigned turn, float *x, float *y)
+{
+    const float px = *x, py = *y;
+    switch (turn & 3) {
+    case 1:
+        *x = py;
+        *y = 1 - px;
+        break;
+    case 2:
+        *x = 1 - px;
+        *y = 1 - py;
+        break;
+    case 3:
+        *x = 1 - py;
+        *y = px;
+        break;
+    default:
         break;
     }
 }

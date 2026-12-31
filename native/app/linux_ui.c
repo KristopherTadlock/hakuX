@@ -16,6 +16,7 @@
 #include "native/hle/hle_native.h"
 #include "native/net/net.h"
 #include "native/state/save.h"
+#include "hw/xbox/hle/vk/kms_rules.h"
 #include "hw/xbox/hle/vk/layers.h"
 #include "hw/xbox/hle/vk/wsi.h"
 #include "hw/xbox/hle/vk/wsi_kms.h"
@@ -56,6 +57,7 @@ static struct {
     bool font;
     uint32_t w, h;              /* the window's */
     Canvas box, fps, build, toast;
+    UiHits hits;                /* of the box on screen */
     uint32_t drawn_serial;
     unsigned drawn_pics, drawn_toasts;
     uint64_t toast_until, fps_at, build_at, started, build_from;
@@ -463,7 +465,8 @@ static void draw_menu(void)
     pthread_mutex_lock(&g_job.lock);    /* the pictures stay while they are drawn */
     memcpy(pic, g_job.pic, sizeof(pic));
     g_ui.drawn_pics = g_job.pics;
-    const bool any = !g_ui.layers_off && ui_draw_box(&g_ui.box, &g_ui.menu, pic, (int)g_ui.w, (int)g_ui.h);
+    const bool any = !g_ui.layers_off && ui_draw_box(&g_ui.box, &g_ui.menu, pic, (int)g_ui.w, (int)g_ui.h,
+                                                   &g_ui.hits);
     pthread_mutex_unlock(&g_job.lock);
     g_ui.drawn_serial = g_ui.menu.serial;
     if (!any) {
@@ -638,6 +641,17 @@ void nc_ui_key(UiKey k)
     }
 }
 
+void nc_ui_touch(UiTouch t, float x, float y)
+{
+    if (!g_ui.font || g_ui.want != NC_UI_NOTHING || !g_ui.w) {
+        return;
+    }
+    /* the touchscreen lies as the panel's scanout does */
+    ui_touch_turn(kms_turn(getenv("THIMSY_PANEL_ROTATION")), &x, &y);
+    ui_menu_touch(&g_ui.menu, &g_ui.hits, t, x * (float)g_ui.w - (float)(((int)g_ui.w - g_ui.box.w) / 2),
+                  y * (float)g_ui.h - (float)(((int)g_ui.h - g_ui.box.h) / 2));
+}
+
 void nc_ui_tick(void)
 {
     if (g_kept_cheats && nc_session_state() == NC_SESSION_RUNNING) {
@@ -730,7 +744,7 @@ bool nc_ui_fatal(int kind, const char *why, bool (*poll)(void))
         if (g_ui.drawn_serial != g_ui.menu.serial) {
             g_ui.drawn_serial = g_ui.menu.serial;
             const Canvas *b = &g_ui.box;
-            ui_draw_box(&g_ui.box, &g_ui.menu, none, all.w, all.h);
+            ui_draw_box(&g_ui.box, &g_ui.menu, none, all.w, all.h, &g_ui.hits);
             const int x = (all.w - b->w) / 2, y = (all.h - b->h) / 2;
             for (int i = 0; i < b->h; i++) {
                 memcpy(all.px + ((size_t)(y + i) * (size_t)all.w + (size_t)x) * 4,

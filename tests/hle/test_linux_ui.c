@@ -113,6 +113,68 @@ static void hotkeys(void)
     HT_CHECK(!g.saved && !ui_menu_open(&m) && !strcmp(m.toast, "This game's state can't be saved now."));
 }
 
+/* A box 400 x 400 with rows of 50 from y = 100 and two buttons at the bottom,
+ * as draw.c would say it. */
+static UiHits hits(int first, int fit)
+{
+    return (UiHits){ .kind = m.box.kind, .w = 400, .h = 400, .first = first, .fit = fit, .rows_y = 100, .row_h = 50,
+                     .button_x = { 200, 300 }, .button_w = { 80, 80 }, .button_y = 350, .button_h = 36 };
+}
+
+static void press(const UiHits *h, float x, float y)
+{
+    ui_menu_touch(&m, h, UI_TOUCH_DOWN, x, y);
+    ui_menu_touch(&m, h, UI_TOUCH_UP, x, y);
+}
+
+static void touch(void)
+{
+    game();
+    UiHits h = hits(0, 4);
+    press(&h, 20, 110);                                 /* nothing open */
+    HT_CHECK(!ui_menu_open(&m));
+    ui_menu_key(&m, UI_MENU);
+    h = hits(0, m.box.n);
+    press(&h, 20, 20);                                  /* the title: nothing */
+    HT_CHECK(m.box.kind == UI_BOX_MENU);
+    press(&h, -5, 20);                                  /* outside: back */
+    HT_CHECK(!ui_menu_open(&m) && !g.paused);
+    ui_menu_key(&m, UI_MENU);
+    h = hits(0, m.box.n);
+    press(&h, 20, 100 + 50 * 1 + 10);                   /* the second row: Save state */
+    HT_CHECK(m.box.kind == UI_BOX_SAVE);
+    h = hits(0, 4);
+    ui_menu_touch(&m, &h, UI_TOUCH_DOWN, 20, 260);      /* a drag up two rows scrolls, saving nothing */
+    ui_menu_touch(&m, &h, UI_TOUCH_MOVE, 20, 160);
+    ui_menu_touch(&m, &h, UI_TOUCH_UP, 20, 160);
+    HT_CHECK(!g.saved && m.box.kind == UI_BOX_SAVE && m.box.focus == 2 + 4 / 2);
+    ui_menu_touch(&m, &h, UI_TOUCH_DOWN, 20, 110);      /* off the row before lifting */
+    ui_menu_touch(&m, &h, UI_TOUCH_UP, 20, 170);
+    HT_CHECK(!g.saved);
+    h = hits(2, 4);
+    press(&h, 20, 110);                                  /* the first row shown */
+    HT_CHECK(g.saved == 3);
+
+    game();
+    g.there[1] = true;
+    HT_CHECK(open_at("Load state"));
+    ui_menu_key(&m, UI_OK);
+    h = hits(0, 4);
+    h.delete_w = 60;
+    press(&h, 370, 110);                                /* its delete button */
+    HT_CHECK(m.box.kind == UI_BOX_DELETE && !g.loaded);
+    h = hits(0, 0);
+    press(&h, 320, 360);                                /* the main button */
+    HT_CHECK(!g.there[1]);
+
+    float x = 0.25f, y = 0.1f;
+    ui_touch_turn(1, &x, &y);
+    HT_CHECK(x == 0.1f && y == 0.75f);
+    x = 0.25f, y = 0.1f;
+    ui_touch_turn(3, &x, &y);
+    HT_CHECK(x == 0.9f && y == 0.25f);
+}
+
 static void menu_entries(void)
 {
     game();
@@ -397,6 +459,7 @@ static void computed(void)
 int main(void)
 {
     HT_RUN(menu_entries);
+    HT_RUN(touch);
     HT_RUN(hotkeys);
     HT_RUN(focus_moves);
     HT_RUN(saving);

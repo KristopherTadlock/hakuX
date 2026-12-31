@@ -54,7 +54,7 @@ static int first_row(int focus, int n, int fit)
 }
 
 static void row(Canvas *c, const Look *k, const UiMenu *m, const UiItem *it, bool focus, float x, float y, float w,
-                float h, float s, const UiPicture *pic)
+                float h, float s, const UiPicture *pic, float del)
 {
     if (focus) {
         cv_fill(c, x, y, w, h, 0, k->focus);
@@ -77,7 +77,11 @@ static void row(Canvas *c, const Look *k, const UiMenu *m, const UiItem *it, boo
         if (it->when && localtime_r(&t, &tm)) {
             strftime(when, sizeof(when), "%b %-d, %Y %H:%M", &tm);
         }
-        const float ty = y + (h - 2 * cv_line(px)) / 2, max = x + w - tx - 16 * s;
+        if (del > 0 && it->when) {      /* Android's row's delete button */
+            cv_text(c, x + w - del / 2 - cv_width("×", strlen("×"), px) / 2, y + (h - cv_line(px)) / 2, "×",
+                    strlen("×"), px, 0, k->sub);
+        }
+        const float ty = y + (h - 2 * cv_line(px)) / 2, max = x + w - del - tx - 16 * s;
         cv_text(c, tx, ty, it->text, strlen(it->text), px, max, k->text);
         cv_text(c, tx, ty + cv_line(px), when, strlen(when), px, max, k->sub);
         return;
@@ -94,13 +98,17 @@ static void row(Canvas *c, const Look *k, const UiMenu *m, const UiItem *it, boo
     cv_text(c, tx, y + (h - cv_line(px)) / 2, it->text, strlen(it->text), px, x + w - tx - 16 * s, k->text);
 }
 
-static void buttons(Canvas *c, const Look *k, const UiBox *b, float right, float y, float h, float s)
+static void buttons(Canvas *c, const Look *k, const UiBox *b, float right, float y, float h, float s, UiHits *hits)
 {
     const float px = 14 * s;
     float x = right;
     for (int i = b->nbutton - 1; i >= 0; i--) {
         const float w = cv_width(b->button[i], strlen(b->button[i]), px) + 24 * s;
         x -= w;
+        if (hits && i < 2) {
+            hits->button_x[i] = x;
+            hits->button_w[i] = w;
+        }
         if (b->focus == b->n + i) {
             cv_fill(c, x, y, w, h, 6 * s, k->focus);
             cv_fill(c, x + 6 * s, y + h - 3 * s, w - 12 * s, 2 * s, 0, k->accent);
@@ -110,8 +118,12 @@ static void buttons(Canvas *c, const Look *k, const UiBox *b, float right, float
     }
 }
 
-bool ui_draw_box(Canvas *c, const UiMenu *m, const UiPicture pic[UI_STATES], int win_w, int win_h)
+bool ui_draw_box(Canvas *c, const UiMenu *m, const UiPicture pic[UI_STATES], int win_w, int win_h,
+                 UiHits *hits)
 {
+    if (hits) {
+        *hits = (UiHits){ .kind = UI_BOX_NONE };
+    }
     const Look *k = m->run->light ? &k_light : &k_dark;
     const float s = ui_scale(win_w, win_h), margin = 16 * s, pad = 24 * s;
     UiBox line = { 0 };
@@ -155,8 +167,14 @@ bool ui_draw_box(Canvas *c, const UiMenu *m, const UiPicture pic[UI_STATES], int
         y += text_h;
     }
     const int first = first_row(b->focus < b->n ? b->focus : b->n - 1, b->n, fit);
+    if (hits) {
+        *hits = (UiHits){ .kind = b->kind, .w = w, .h = h, .first = first, .fit = fit, .rows_y = y, .row_h = row_h,
+                          .delete_w = b->kind == UI_BOX_LOAD ? 56 * s : 0,
+                          .button_y = bottom - 8 * s - 36 * s, .button_h = 36 * s };
+    }
     for (int i = 0; i < fit; i++) {
-        row(c, k, m, &m->item[first + i], b->focus == first + i, x, y, w, row_h, s, pic);
+        row(c, k, m, &m->item[first + i], b->focus == first + i, x, y, w, row_h, s, pic,
+            b->kind == UI_BOX_LOAD ? 56 * s : 0);
         y += row_h;
     }
     if (fit < b->n) {                   /* where the rows shown are among them all */
@@ -167,7 +185,7 @@ bool ui_draw_box(Canvas *c, const UiMenu *m, const UiPicture pic[UI_STATES], int
     if (hint) {
         cv_text(c, x + pad, bottom - 8 * s - bh + (bh - cv_line(13 * s)) / 2, hint, strlen(hint), 13 * s, 0, k->sub);
     }
-    buttons(c, k, b, x + w - 12 * s, bottom - 8 * s - bh, bh, s);
+    buttons(c, k, b, x + w - 12 * s, bottom - 8 * s - bh, bh, s, hits);
     return true;
 }
 

@@ -21,8 +21,9 @@ float ui_scale(int w, int h);
 #define UI_DIM 0x99000000u
 /* The open box (or the loading line's), c just its size: in the window's
  * middle, win_w x win_h. pic: the slots' pictures, by slot number - 1.
- * false: there is none. */
-bool ui_draw_box(Canvas *c, const UiMenu *m, const UiPicture pic[UI_STATES], int win_w, int win_h);
+ * false: there is none. hits (NULL: not wanted): where touch finds it. */
+bool ui_draw_box(Canvas *c, const UiMenu *m, const UiPicture pic[UI_STATES], int win_w, int win_h,
+                 UiHits *hits);
 /* A line in a dark box, c just its size: the frame rate, the shader build,
  * a toast. */
 typedef enum UiLine { UI_LINE_FPS, UI_LINE_BUILD, UI_LINE_TOAST } UiLine;

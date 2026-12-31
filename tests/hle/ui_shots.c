@@ -68,7 +68,7 @@ static void box(const char *name, int w, int h)
     }
     UiPicture pic[UI_STATES] = { { red, 160, 120 }, { NULL, 0, 0 }, { red, 160, 120 } };
     Canvas c = { 0 };
-    ui_draw_box(&c, &m, pic, w, h);
+    ui_draw_box(&c, &m, pic, w, h, NULL);
     shot(name, w, h, &c, (w - c.w) / 2, (h - c.h) / 2, true);
     cv_free(&c);
 }
