@@ -211,6 +211,12 @@ bool hle_pb_flip_waiting(void)
     return __atomic_load_n(&g_pb.flip_wait, __ATOMIC_ACQUIRE);
 }
 
+int64_t hle_pb_flip_since(void)
+{
+    return __atomic_load_n(&g_pb.flip_wait, __ATOMIC_ACQUIRE) ?
+               __atomic_load_n(&g_pb.flip_wait_ns, __ATOMIC_RELAXED) : 0;
+}
+
 static const uint32_t *fetch(void *ctx, uint32_t pa, uint32_t n)
 {
     return (const uint32_t *)hle_pa_ptr(pa, 4 * n);
@@ -313,8 +319,8 @@ static int kelvin(uint32_t m, uint32_t v)
     case NV097_FLIP_STALL:
         if (!flip_done()) {
             hle_host_gpu_trace(HLE_GTR_FLIP_STALL, surf_get(SURF_READ) << 4 | surf_get(SURF_WRITE));
-            g_pb.flip_wait = true;
-            g_pb.flip_wait_ns = hle_now_ns();
+            __atomic_store_n(&g_pb.flip_wait_ns, hle_now_ns(), __ATOMIC_RELAXED);
+            __atomic_store_n(&g_pb.flip_wait, true, __ATOMIC_RELEASE);
             g_pb.flip_mark = hle_host_gpu_trace_mark();
             return HLE_PB_STALL;
         }

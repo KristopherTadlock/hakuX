@@ -31,6 +31,8 @@ bool nc_option(NcOptions *o, const char *arg)
         /* net=, dns=, lanport=, lanbcast=, lanpeers=, kai= (native/net/net.h) */
     } else if (!strcmp(arg, "uncap")) {
         o->uncap = true;
+    } else if (!strcmp(arg, "flex")) {
+        o->flex = true;
     } else if (!strcmp(arg, "relaunch")) {
         nc_core_set_relaunch(true);
     } else if (!strcmp(arg, "dash")) {
@@ -86,6 +88,9 @@ void nc_options_apply(const NcOptions *o)
         setenv("HAKUX_HLE_UNCAP", "1", 1);
     } else {
         unsetenv("HAKUX_HLE_UNCAP");
+    }
+    if (o->flex) {
+        setenv("HAKUX_HLE_FLEX", "1", 1);
     }
     nc_hle_set_pipeline_options(o->async_pipe, o->prebuild);
     nc_log("hakuX-app", "shaders: asynchronous compilation %s, cached ones built before the game %s",

@@ -26,6 +26,7 @@
  * level 3. Written from the register map, without the LLE device.
  */
 #include "native/dev/dev.h"
+#include "native/dev/vbl_flex.h"
 #include "hw/xbox/hle/host.h"
 #include "hw/xbox/hle/pb/pbdraw.h"
 #include "hw/xbox/hle/pb/pbmode.h"
@@ -717,6 +718,27 @@ static bool uncapped(void)
     return on || __atomic_load_n(&g_fast, __ATOMIC_RELAXED);
 }
 
+/* Early vblanks for late frames (vbl_flex.h): HAKUX_HLE_FLEX, or
+ * debug.hakux.flex 1 / 0 on demand. Off unless asked for. */
+static bool flexible(void)
+{
+    static int on = -1;
+    static unsigned polls;
+    if (on < 0) {
+        on = getenv("HAKUX_HLE_FLEX") != NULL;
+    }
+    if (polls++ % 32 == 0) {
+        char v[PROP_VALUE_MAX] = "";
+        if (hle_prop_get("debug.hakux.flex", v) > 0) {
+            on = atoi(v) != 0;
+        }
+    }
+    return on;
+}
+
+static VblFlex g_flex;                  /* (the vblank thread's) */
+#define FLEX_POLL_NS 500000ull
+
 #define EARLY_GAP_NS 1000000ull     /* uncapped: early vblanks at most this often */
 #define EARLY_POLL_NS 250000ull
 
@@ -741,6 +763,16 @@ static uint64_t wait_vblank(uint64_t next, uint64_t last)
         }
         return next;
     }
+    if (g_pbmode && flexible()) {
+        for (uint64_t t = now_ns(); t < next && vbl_flex_armed(&g_flex, t); t = now_ns()) {
+            if (vbl_flex_early(&g_flex, t, hle_pb_flip_since()) && !(ld(NV_PCRTC_INTR_0) & PCRTC_VBLANK)) {
+                return t;
+            }
+            const uint64_t until = next < t + FLEX_POLL_NS ? next : t + FLEX_POLL_NS;
+            const struct timespec ts = {(time_t)(until / 1000000000ull), (long)(until % 1000000000ull)};
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+        }
+    }
     const struct timespec ts = {(time_t)(next / 1000000000ull), (long)(next % 1000000000ull)};
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) != 0) {
     }
@@ -750,16 +782,20 @@ static uint64_t wait_vblank(uint64_t next, uint64_t last)
 static void *vblank_thread(void *arg)
 {
     nc_pause_register("vblank");
-    uint64_t next = now_ns();
+    uint64_t next = now_ns(), tick = next;
     for (;;) {
         if (nc_paused()) {
             /* the emulation paused: no vblanks, and from now on resuming
              * (not the ones missed meanwhile, one after the other) */
             nc_pause_wait();
-            next = now_ns();
+            next = tick = now_ns();
         }
-        const uint64_t due = next_vblank(next);
+        const uint64_t due = next_vblank(tick);
         next = wait_vblank(due, next);
+        /* uncapped, the ones after count from the early one; else it took the
+         * place of the one due */
+        tick = uncapped() ? next : due;
+        vbl_flex_came(&g_flex, next, tick, g_pbmode ? hle_pb_flip_since() : 0);
         __atomic_store_n(&g_last_vblank_ns, next, __ATOMIC_RELEASE);
         __atomic_fetch_or(reg(NV_PCRTC_INTR_0), PCRTC_VBLANK, __ATOMIC_ACQ_REL);
         __atomic_fetch_add(&g_vblanks, 1, __ATOMIC_RELAXED);

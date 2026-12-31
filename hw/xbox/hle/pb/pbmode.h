@@ -64,6 +64,8 @@ void hle_pb_subroutine_written(uint32_t v);
 void hle_pb_gamma(const uint8_t rgb[3][256]);
 /* PGRAPH waits in FLIP_STALL for a flip (any thread). */
 bool hle_pb_flip_waiting(void);
+/* ... since when (hle_now_ns), 0: it isn't */
+int64_t hle_pb_flip_since(void);
 /* Once a second: kicks, words, the method histogram's top, errors. */
 void hle_pb_diag(void);
 /* debug (the decode thread): the decoder's GET and the guest's PUT */

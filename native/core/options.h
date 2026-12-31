@@ -4,6 +4,8 @@
  *
  *   uncap            every frame presented at once, without waiting for
  *                    vblank (the HLE GPU's HAKUX_HLE_UNCAP)
+ *   flex             a late frame's flip gets its vblank early, not a whole
+ *                    one later (native/dev/vbl_flex.h, HAKUX_HLE_FLEX)
  *   relaunch         a title's reboot into another of its XBEs
  *   loadstate=FILE   boot into a savestate (native/state)
  *   mods=FILE        the run's mods and cheats (native/core/mods.h)
@@ -31,7 +33,7 @@
 #include <stdint.h>
 
 typedef struct NcOptions {
-    bool uncap, async_pipe, prebuild;
+    bool uncap, flex, async_pipe, prebuild;
     int64_t video;              /* -1: the core's default */
     int av_pack;                /* NC_AV_PACK_* */
 } NcOptions;
