@@ -15,9 +15,8 @@
 -Djava.awt.headless=true
 -Dfile.encoding=UTF-8
 -Dsun.stdout.encoding=UTF-8
-# the class archive: written at a mode's first end, used from then on
+# a class archive (hakux.c add_class_archive) that Java refuses is no error
 -Xshare:auto
--XX:+AutoCreateSharedArchive
 -Xlog:disable
 -Xlog:all=error:stderr
 

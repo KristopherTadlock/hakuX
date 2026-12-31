@@ -4,10 +4,11 @@
 //
 //   :linuxApp:test
 //   :linuxApp:dist      build/dist/hakux-<version>-linux-aarch64/
-//   :linuxApp:tarball   the same as .tar.gz
+//   :linuxApp:tarball   the same with its class archives, as .tar.gz
 //
 // dist needs what native/ and fetch-deps.sh made: -Phakux.game=<its install
 // folder> -Phakux.sdl3=<libSDL3.so.0> -Phakux.deps=<fetch-deps.sh's folder>.
+// tarball needs /usr/lib/hakux too, empty and yours (dist/ready_classes.sh).
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.zip.ZipFile
 
@@ -50,8 +51,8 @@ fun output(vararg command: String, dir: File = repo): String {
   return out
 }
 
-/** The app's version, Android's too. */
-val versionName = Regex("""versionName = "(.+?)"""").find(rootDir.resolve("app/build.gradle.kts").readText())!!.groupValues[1]
+/** The app's version, Android's too, and which Linux release of it this is: Linux fixes come between two versions. */
+val versionName = Regex("""versionName = "(.+?)"""").find(rootDir.resolve("app/build.gradle.kts").readText())!!.groupValues[1] + "-2"
 
 val nativeBuild = layout.buildDirectory.dir("native")
 
@@ -131,7 +132,7 @@ val dist by tasks.registering {
     output("strip", "--strip-unneeded", *top.resolve("lib").walk().filter { ".so" in it.name }.map(File::getPath).toList().toTypedArray())
 
     val runtime = top.resolve("runtime")
-    // the archive of Java's own classes is what each mode's is built on (hakux.c class_archive)
+    // the archive of Java's own classes is what each mode's is built on (hakux.c add_class_archive)
     output(
       "$javaHome/bin/jlink", "--add-modules", modules.joinToString(","), "--strip-debug", "--no-header-files",
       "--no-man-pages", "--compress=zip-6", "--generate-cds-archive", "--output", runtime.path,
@@ -175,14 +176,23 @@ val dist by tasks.registering {
   }
 }
 
+/** The release's time, every file's: the commit's. */
+fun releaseTime() = output("git", "log", "-1", "--format=%ct").trim()
+
+val readyClasses by tasks.registering {
+  description = "The class archives in the release's folder, good for an install in /usr/lib/hakux"
+  dependsOn(dist)
+  doLast { println(output("bash", file("dist/ready_classes.sh").path, distDir.get().asFile.path, releaseTime(), "/usr/lib/hakux")) }
+}
+
 tasks.register("tarball") {
   description = "The release, $distName.tar.gz"
-  dependsOn(dist)
+  dependsOn(readyClasses)
   doLast {
     val tar = layout.buildDirectory.file("dist/$distName.tar.gz").get().asFile
-    // the same input gives the same file
+    // the same input gives the same file, but for the class archives
     output(
-      "tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@${output("git", "log", "-1", "--format=%ct").trim()}",
+      "tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@${releaseTime()}",
       "-C", distDir.get().asFile.parent, "-I", "gzip -9n", "-cf", tar.path, distName,
     )
     println("$tar: ${tar.length() / 1024} KiB")

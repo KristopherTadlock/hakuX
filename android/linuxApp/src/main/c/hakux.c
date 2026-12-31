@@ -203,33 +203,67 @@ static const char *memory_tier(void)
     return kb <= 0 ? "medium" : kb < 1536 * 1024 ? "small" : kb < 3584 * 1024 ? "medium" : "large";
 }
 
-/* The install's id (its version and commit), for the names of the class archives. */
-static uint32_t install_id(void)
+static int is_jar(const struct dirent *e)
 {
-    char *path = str("%s/share/hakux/VERSION", g_app);
-    char *text = read_file(path, 4096, NULL);
-    uint32_t h = 2166136261u;           /* FNV-1a */
-    for (const char *c = text ? text : "dev"; *c; c++) {
-        h = (h ^ (uint8_t)*c) * 16777619u;
+    const size_t n = strlen(e->d_name);
+    return n > 4 && !strcmp(e->d_name + n - 4, ".jar");
+}
+
+static uint32_t hash(uint32_t h, const char *text)
+{
+    for (const char *c = text; *c; c++) {
+        h = (h ^ (uint8_t)*c) * 16777619u;      /* FNV-1a */
     }
-    free(text);
-    free(path);
     return h;
 }
 
-/*
- * The class archive (CDS) of a mode: Java writes it as the mode ends for the
- * first time, and starts from it afterwards. One a mode, as they load different
- * classes. Another install's are deleted: Java would refuse them for ever.
- */
-static char *class_archive(const char *mode)
+/* The app's jars, and what a class archive's use hangs on: Java refuses one
+ * made when a jar had another folder or time. */
+typedef struct Jars {
+    char *path;                         /* the class path */
+    long long time;                     /* every jar's time; -1: they differ */
+    uint32_t id;                        /* of the install (its version, commit and folder) and the times */
+} Jars;
+
+/* Every jar of lib/app, by name: a class archive is only good for the same
+ * order again, and "lib/app/" + "*" would be in the folder's own. */
+static Jars read_jars(void)
 {
-    const uint32_t id = install_id();
-    char *mine = str("-%08x.jsa", id);
+    char *version = str("%s/share/hakux/VERSION", g_app);
+    char *text = read_file(version, 4096, NULL);
+    char *dir = str("%s/lib/app", g_app);
+    struct dirent **e = NULL;
+    const int n = scandir(dir, &e, is_jar, alphasort);
+    Jars j = { str("%s", ""), -1, hash(hash(2166136261u, text ? text : "dev"), g_app) };
+    for (int i = 0; i < n; i++) {
+        char *jar = str("%s/%s", dir, e[i]->d_name);
+        char *more = str("%s%s%s", j.path, i ? ":" : "", jar);
+        struct stat st;
+        const long long time = stat(jar, &st) == 0 ? (long long)st.st_mtime : -1;
+        char *mark = str(" %lld", time);
+        j.time = i == 0 || time == j.time ? time : -1;
+        j.id = hash(j.id, mark);
+        free(mark);
+        free(j.path);
+        j.path = more;
+        free(jar);
+        free(e[i]);
+    }
+    free(e);
+    free(dir);
+    free(text);
+    free(version);
+    return j;
+}
+
+/* Deletes the cache's class archives but those whose name ends in keep (NULL: all). */
+static void drop_archives(const char *keep)
+{
     DIR *d = opendir(g_cache);
     for (struct dirent *e; d && (e = readdir(d));) {
-        const size_t n = strlen(e->d_name), m = strlen(mine);
-        if (!strncmp(e->d_name, "classes-", 8) && n > m && strcmp(e->d_name + n - m, mine)) {
+        const size_t n = strlen(e->d_name), k = keep ? strlen(keep) : 0;
+        if (!strncmp(e->d_name, "classes-", 8) && n > 4 && !strcmp(e->d_name + n - 4, ".jsa") &&
+            !(keep && n > k && !strcmp(e->d_name + n - k, keep))) {
             char *old = str("%s/%s", g_cache, e->d_name);
             unlink(old);
             free(old);
@@ -238,8 +272,46 @@ static char *class_archive(const char *mode)
     if (d) {
         closedir(d);
     }
-    free(mine);
-    return str("%s/classes-%s-%08x.jsa", g_cache, mode, id);
+}
+
+/* The release's own class archive of a mode, or NULL: there is none, or Java
+ * would refuse it, as the install's folder or a jar's time is not the one it was
+ * made with. lib/classes/made-for has both: "<time> <folder>". */
+static char *ready_archive(const char *mode, const Jars *jars)
+{
+    char *path = str("%s/lib/classes/made-for", g_app);
+    char *text = read_file(path, 4096, NULL);
+    char *here = str("%lld %s\n", jars->time, g_app);
+    const bool same = text && !strcmp(text, here);
+    free(here);
+    free(text);
+    free(path);
+    path = str("%s/lib/classes/%s.jsa", g_app, mode);
+    if (same && access(path, R_OK) == 0) {
+        return path;
+    }
+    free(path);
+    return NULL;
+}
+
+/*
+ * The class archive (CDS) of a mode, one each as they load different classes:
+ * the release's, which is only read. Else one in the cache, which Java writes as
+ * the mode ends for the first time; those Java would refuse for ever are deleted.
+ */
+static void add_class_archive(Args *a, const char *mode, const Jars *jars)
+{
+    char *ready = ready_archive(mode, jars);
+    if (ready) {
+        drop_archives(NULL);
+        /* never with AutoCreate: Java ends with 1 when it can't write the file */
+        add(a, str("-XX:SharedArchiveFile=%s", ready));
+        return;
+    }
+    char *mine = str("-%08x.jsa", jars->id);
+    drop_archives(mine);
+    add(a, "-XX:+AutoCreateSharedArchive");
+    add(a, str("-XX:SharedArchiveFile=%s/classes-%s%s", g_cache, mode, mine));
 }
 
 /* lib/hakux.jvmopts: options a line, "[tier]" before those of one tier only. */
@@ -259,31 +331,6 @@ static void add_jvm_options(Args *a, const char *tier)
     }
 }
 
-static int is_jar(const struct dirent *e)
-{
-    const size_t n = strlen(e->d_name);
-    return n > 4 && !strcmp(e->d_name + n - 4, ".jar");
-}
-
-/* Every jar of lib/app, by name: a class archive is only good for the same
- * path again, and "lib/app/" + "*" would be in the folder's own order. */
-static char *class_path(void)
-{
-    char *dir = str("%s/lib/app", g_app);
-    struct dirent **e = NULL;
-    const int n = scandir(dir, &e, is_jar, alphasort);
-    char *all = str("%s", "");
-    for (int i = 0; i < n; i++) {
-        char *more = str("%s%s%s/%s", all, i ? ":" : "", dir, e[i]->d_name);
-        free(all);
-        all = more;
-        free(e[i]);
-    }
-    free(e);
-    free(dir);
-    return all;
-}
-
 static Args java_args(const char *mode, const char *disc)
 {
     Args a = {0};
@@ -291,12 +338,13 @@ static Args java_args(const char *mode, const char *disc)
     make_dirs(tmp);
     add(&a, str("%s/runtime/bin/java", g_app));
     add_jvm_options(&a, memory_tier());
-    add(&a, str("-XX:SharedArchiveFile=%s", class_archive(mode)));
+    const Jars jars = read_jars();
+    add_class_archive(&a, mode, &jars);
     add(&a, str("-Djava.io.tmpdir=%s", tmp));
     add(&a, str("-Dhakux.install=%s", g_app));
     add(&a, str("-Dskiko.library.path=%s/lib/native", g_app));
     add(&a, "-cp");
-    add(&a, class_path());
+    add(&a, jars.path);
     add(&a, "com.rfandango.haku_x.linux.MainKt");
     add(&a, str("--mode=%s", mode));
     if (disc) {

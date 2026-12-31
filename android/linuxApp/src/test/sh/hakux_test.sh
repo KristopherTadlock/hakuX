@@ -63,7 +63,7 @@ plan "0" ""
 hakux; is "the library left" 0 $?
 is "only the library ran" "java --mode=library " "$(started)"
 is "the jars by name" 1 "$(grep -c "|-cp|$app/lib/app/a.jar:$app/lib/app/b.jar|" "$work/log")"
-is "the small tier's options and the common ones" 1 "$(grep -c '|-Xall|-Xsmall|-XX:SharedArchiveFile' "$work/log")"
+is "the small tier's options and the common ones" 1 "$(grep -c '|-Xall|-Xsmall|-XX:+AutoCreateSharedArchive|-XX:SharedArchiveFile' "$work/log")"
 
 plan "10 0" "0"
 hakux; is "a game from the library" 0 $?
@@ -98,6 +98,37 @@ is "another install's class archive is gone" 0 "$(ls "$HAKUX_HOME/cache" | grep 
 plan "10" "0"; LD_PRELOAD=libnone-such.so hakux dash
 is "the environment goes to Java" libnone-such.so "$(cat "$work/preload.java")"
 is "the environment goes to the game" libnone-such.so "$(cat "$work/preload.game")"
+
+# The class archives: the release's own where it was made for that folder and the jars' time, else the cache's.
+archive() { plan "0" ""; hakux; grep -o -- '|[^|]*AutoCreate[^|]*\||-XX:SharedArchiveFile=[^|]*' "$work/log" | sed "s,$work/,," | tr -d '\n'; }
+cached() { ls "$HAKUX_HOME/cache" | grep -c '^classes-'; }
+own="|-XX:SharedArchiveFile=an install/lib/classes/library.jsa"
+touch -d @1700000000 "$app"/lib/app/*.jar
+first=$(archive)
+is "none in the release: Java makes one in the cache" 1 "$(grep -c '^|-XX:+AutoCreateSharedArchive|-XX:SharedArchiveFile=home/cache/classes-library-[0-9a-f]*.jsa$' <<< "$first")"
+mkdir "$app/lib/classes"; echo "1700000000 $app" > "$app/lib/classes/made-for"
+touch "$HAKUX_HOME/cache/classes-library-00000000.jsa"
+is "a release without this mode's" "$first" "$(archive)"
+touch "$app/lib/classes/library.jsa" "$HAKUX_HOME/cache/classes-library-00000000.jsa"
+is "the release's, not to be written" "$own" "$(archive)"
+is "the cache's are gone" 0 "$(cached)"
+touch -d @1700000001 "$app/lib/app/b.jar"
+second=$(archive)
+is "a jar with another time: the cache's" 1 "$(grep -c '^|-XX:+Auto.*=home/cache/' <<< "$second")"
+is "jars with other times: another archive in the cache" 1 "$([ "$first" != "$second" ]; echo $((1 - $?)))"
+touch -d @1700000000 "$app"/lib/app/*.jar
+mv "$app" "$work/moved"; app="$work/moved"
+moved=$(archive)
+is "the install moved: another archive in the cache" 1 "$([ "$first" != "$moved" ] && grep -c '=home/cache/' <<< "$moved")"
+mv "$app" "$work/an install"; app="$work/an install"
+touch -d @1700000001 "$app"/lib/app/*.jar
+is "all jars with another time: the cache's" 1 "$(archive | grep -c '=home/cache/')"
+touch -d @1700000000 "$app"/lib/app/*.jar
+is "the times put back: the release's" "$own" "$(archive)"
+echo "1700000000 /usr/lib/hakux" > "$app/lib/classes/made-for"
+is "made for another folder: the cache's" "$first" "$(archive)"
+rm "$app/lib/classes/made-for"
+is "not said what for: the cache's" "$first" "$(archive)"
 
 for mib in 2000:medium 3700:large; do
   printf 'MemTotal: %d kB\n' $((${mib%:*} * 1024)) > "$HAKUX_MEMINFO"

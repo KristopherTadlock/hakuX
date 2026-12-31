@@ -110,10 +110,25 @@ field brings it back. On an image without Nano's keyboard, text needs a USB one.
 heap), under 3.5 GB (256 MB), more (384 MB). `HAKUX_TIER=small|medium|large`
 chooses one. The serial collector and the quick compiler alone are used.
 
-Each mode writes a class archive (`cache/classes-<mode>-<id>.jsa`) when it ends
-for the first time, and starts from it afterwards. The id is of `VERSION`:
-another version's archives are deleted. The first end of each mode takes that
-much longer.
+**Class archives.** Java starts much faster from an archive (CDS) of a mode's
+classes. The release brings one for each mode, `lib/classes/<mode>.jsa`, which
+`dist/ready_classes.sh` makes on CI's arm64 with the release's own Java, options
+and screens. It is only read, and none is written on the device.
+
+Java refuses an archive when a jar's folder, size or time, or Java itself, is not
+the one it was made with. So these are good for one folder and one time, which
+`lib/classes/made-for` names: `<seconds since 1970> <folder>`, the folder being
+`/usr/lib/hakux`. **Who installs the release has to keep both**: the folder (its
+real path, no link), and that time on every `lib/app/*.jar`. The other files'
+times don't matter to Java. A packer that gives every file one time gives this
+one, or sets it afterwards. The memory tiers all use the same archives.
+
+`bin/hakux` compares both before it starts Java. When they differ, or there is no
+archive, it does without: a mode writes its own (`cache/classes-<mode>-<id>.jsa`)
+when it ends for the first time, and starts from it afterwards. The id is of
+`VERSION`, the install's folder and the jars' times; archives with another id are
+deleted, and all of them where the release's are used. The first end of each mode
+takes that much longer.
 
 Measured in CI (an Arm server, software OpenGL ES, the placeholder screen at
 640x480): the first frame after 5.1 s without the archive and 0.54 s with it, then 183 MB PSS,
@@ -121,11 +136,14 @@ Measured in CI (an Arm server, software OpenGL ES, the placeholder screen at
 
 ## The release
 
-`:linuxApp:tarball` makes it, on an arm64 Linux:
+`:linuxApp:tarball` makes it, on an arm64 Linux with an empty `/usr/lib/hakux` of
+the user's (`sudo install -d -o $USER /usr/lib/hakux`), where the class archives
+are made:
 
     hakux-<version>-linux-aarch64/
       bin/hakux
       lib/hakux-game  lib/libSDL3.so.0  lib/hakux.jvmopts
+      lib/classes/library.jsa  prepare.jsa  made-for
       lib/app/*.jar
       lib/native/libhakuxshell.so  libskiko-linux-arm64.so  stubs/
       runtime/                     Java 21, the modules of runtime-modules.txt
@@ -169,7 +187,10 @@ CI's `linux-app` job, on arm64:
 - `smoke.sh`: the tarball itself, unpacked and started on SDL's offscreen driver
   with Mesa's software OpenGL ES. It presses buttons on a virtual gamepad, keeps
   pictures of the screens, fails when a screen at rest draws, and ends one run by
-  SIGTERM.
+  SIGTERM. It fails too when Java refuses a class archive, in any memory tier
+  (`-Xshare:on`, and its own list of where each class came from), when one is
+  written although the release's are good, and when jars with another time don't
+  lead to one in the cache.
 
 ## Known gaps
 
