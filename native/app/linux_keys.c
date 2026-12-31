@@ -145,6 +145,11 @@ static int hotkey_of(unsigned code)
     return code == KEY_F2 ? UI_SAVE : code == KEY_F4 ? UI_LOAD : code == KEY_F6 ? UI_FAST : -1;
 }
 
+bool nc_keys_touch_wide(void)
+{
+    return g_nts && g_ts[0].ax.maximum - g_ts[0].ax.minimum > g_ts[0].ay.maximum - g_ts[0].ay.minimum;
+}
+
 static float part(int v, const struct input_absinfo *a)
 {
     const float f = (float)(v - a->minimum) / (float)(a->maximum - a->minimum);

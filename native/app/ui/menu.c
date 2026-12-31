@@ -614,6 +614,11 @@ void ui_menu_touch(UiMenu *m, const UiHits *h, UiTouch t, float x, float y)
     ui_menu_key(m, del ? UI_DELETE : UI_OK);
 }
 
+unsigned ui_touch_quarters(unsigned turn, bool screen_wide, bool picture_wide)
+{
+    return screen_wide == picture_wide ? 0 : turn;
+}
+
 void ui_touch_turn(unsigned turn, float *x, float *y)
 {
     const float px = *x, py = *y;

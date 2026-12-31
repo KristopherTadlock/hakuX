@@ -11,7 +11,11 @@
 
 #include "native/app/ui/menu.h"
 
+#include <stdbool.h>
+
 void nc_keys_start(void);
+/* The touchscreen's own axes: wider than high. */
+bool nc_keys_touch_wide(void);
 /* Each press (and repeat) since the last read, and each finger on a
  * touchscreen (its slot), at x, y of the panel (0..1). */
 void nc_keys_read(void (*key)(UiKey k), void (*touch)(int finger, UiTouch t, float x, float y));

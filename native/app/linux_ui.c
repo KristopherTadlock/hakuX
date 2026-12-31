@@ -9,6 +9,7 @@
  */
 #include "native/app/linux_ui.h"
 #include "native/app/app.h"
+#include "native/app/linux_keys.h"
 #include "native/app/linux_pad_ui.h"
 #include "native/app/linux_pads.h"
 #include "native/app/session.h"
@@ -673,10 +674,18 @@ void nc_ui_touch(int finger, UiTouch t, float x, float y)
     if (!g_ui.font || g_ui.want != NC_UI_NOTHING || !g_ui.w) {
         return;
     }
-    /* the touchscreen lies as the panel's scanout does */
-    ui_touch_turn(kms_turn(getenv("THIMSY_PANEL_ROTATION")), &x, &y);
+    const float raw_x = x, raw_y = y;
+    ui_touch_turn(ui_touch_quarters(kms_turn(getenv("THIMSY_PANEL_ROTATION")), nc_keys_touch_wide(),
+                                    g_ui.w > g_ui.h),
+                  &x, &y);
     x *= (float)g_ui.w;
     y *= (float)g_ui.h;
+    static bool s_logged;
+    if (!s_logged) {                    /* a wrong turn shows here */
+        s_logged = true;
+        nc_log("hakuX-app", "touch: the first at %.2f %.2f of the screen, %.0f %.0f of the picture", raw_x, raw_y, x,
+               y);
+    }
     if (!nc_ui_open()) {                /* the on-screen controls, and the swipe up */
         if (nc_padui_touch(finger, (int)t, x, y)) {
             nc_ui_key(UI_MENU);

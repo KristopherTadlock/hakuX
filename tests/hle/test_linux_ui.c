@@ -167,6 +167,9 @@ static void touch(void)
     press(&h, 320, 360);                                /* the main button */
     HT_CHECK(!g.there[1]);
 
+    HT_CHECK(ui_touch_quarters(1, true, true) == 0);       /* the RG ARC-D: already the picture's */
+    HT_CHECK(ui_touch_quarters(1, false, true) == 1);      /* the panel's: turned */
+
     float x = 0.25f, y = 0.1f;
     ui_touch_turn(1, &x, &y);
     HT_CHECK(x == 0.1f && y == 0.75f);

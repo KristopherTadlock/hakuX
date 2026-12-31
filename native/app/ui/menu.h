@@ -132,6 +132,10 @@ void ui_menu_touch(UiMenu *m, const UiHits *hits, UiTouch t, float x, float y);
 /* A place on the panel (0..1) as one on the picture, `turn` quarters
  * clockwise from the picture to the panel (kms_rules.h). */
 void ui_touch_turn(unsigned turn, float *x, float *y);
+/* The quarters to turn a touch by. A touchscreen may report the picture's own
+ * axes (Thimsy's kernels do, CU-APPS-TURN-3) or the panel's: the panel's only
+ * where its long side lies across the picture's. */
+unsigned ui_touch_quarters(unsigned turn, bool screen_wide, bool picture_wide);
 /* host->save's end: err is why not, or NULL. */
 void ui_menu_saved(UiMenu *m, int slot, const char *err);
 /* The console at addr has this one's identity: said once a run. */
