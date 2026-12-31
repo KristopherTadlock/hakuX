@@ -9,7 +9,7 @@
 /* ---- a game to have a menu over ---- */
 
 static struct {
-    bool states, there[UI_STATES + 1], paused, exited, renewed, renew_ok;
+    bool states, there[UI_STATES + 1], fast, paused, exited, renewed, renew_ok;
     int saved, loaded, ncheat, pads, told_players;
     bool cheat[2];
     const char *load_err;
@@ -31,6 +31,7 @@ static const char *f_load(void *u, int s)
     return g.load_err;
 }
 static void f_forget(void *u, int s) { g.there[s] = false; }
+static bool f_fast(void *u) { return g.fast = !g.fast; }
 static int f_cheats(void *u) { return g.ncheat; }
 static const char *f_cheat(void *u, int i, bool *on)
 {
@@ -51,7 +52,7 @@ static void f_exit(void *u) { g.exited = true; }
 
 static const UiHost k_host = {
     .pause = f_pause, .states = f_states, .state = f_state, .save = f_save, .load = f_load, .forget = f_forget,
-    .cheats = f_cheats, .cheat = f_cheat, .set_cheat = f_set_cheat, .pads = f_pads, .pad = f_pad,
+    .fast = f_fast, .cheats = f_cheats, .cheat = f_cheat, .set_cheat = f_set_cheat, .pads = f_pads, .pad = f_pad,
     .players = f_players, .renew = f_renew, .exit = f_exit };
 
 static void game(void)
@@ -75,6 +76,41 @@ static bool open_at(const char *text)
         }
     }
     return false;
+}
+
+/* Save state, load state and fast forward without the menu */
+static void hotkeys(void)
+{
+    game();
+    ui_menu_key(&m, UI_LOAD);                              /* nothing saved yet */
+    HT_CHECK(!g.loaded && !ui_menu_open(&m) && !strcmp(m.toast, "No state in slot 10 yet."));
+    ui_menu_key(&m, UI_SAVE);
+    HT_CHECK(g.saved == UI_HOT_SLOT && g.paused && m.box.kind == UI_BOX_BUSY);
+    g.saved = 0;
+    ui_menu_key(&m, UI_SAVE);                              /* again while it saves */
+    ui_menu_key(&m, UI_LOAD);
+    HT_CHECK(!g.saved && !g.loaded);
+    ui_menu_saved(&m, UI_HOT_SLOT, NULL);
+    HT_CHECK(!ui_menu_open(&m) && !g.paused && !strcmp(m.toast, "Saved to slot 10"));
+    g.there[UI_HOT_SLOT] = true;
+    ui_menu_key(&m, UI_LOAD);
+    HT_CHECK(g.loaded == UI_HOT_SLOT && !ui_menu_open(&m));
+    g.load_err = "Another game's.";
+    ui_menu_key(&m, UI_LOAD);
+    HT_CHECK(m.box.kind == UI_BOX_MESSAGE && !strcmp(m.box.text, "Another game's."));
+    ui_menu_key(&m, UI_BACK);
+    ui_menu_key(&m, UI_FAST);
+    HT_CHECK(g.fast && !strcmp(m.toast, "Fast forward on"));
+    ui_menu_key(&m, UI_FAST);
+    HT_CHECK(!g.fast && !strcmp(m.toast, "Fast forward off"));
+    ui_menu_key(&m, UI_MENU);                              /* over the menu they do nothing */
+    ui_menu_key(&m, UI_FAST);
+    ui_menu_key(&m, UI_SAVE);
+    HT_CHECK(!g.fast && !g.saved && m.box.kind == UI_BOX_MENU);
+    ui_menu_key(&m, UI_BACK);
+    g.states = false;                                      /* a title whose state can't be saved */
+    ui_menu_key(&m, UI_SAVE);
+    HT_CHECK(!g.saved && !ui_menu_open(&m) && !strcmp(m.toast, "This game's state can't be saved now."));
 }
 
 static void menu_entries(void)
@@ -361,6 +397,7 @@ static void computed(void)
 int main(void)
 {
     HT_RUN(menu_entries);
+    HT_RUN(hotkeys);
     HT_RUN(focus_moves);
     HT_RUN(saving);
     HT_RUN(loading);

@@ -310,6 +310,11 @@ static void h_forget(void *u, int slot)
     }
 }
 
+static bool h_fast(void *u)
+{
+    return nc_session_fast_forward(!nc_session_fast());
+}
+
 static int h_cheats(void *u)
 {
     return (int)nc_cheat_count();
@@ -417,7 +422,7 @@ static void h_exit(void *u)
 
 static const UiHost k_host = {
     .pause = h_pause, .states = h_states, .state = h_state, .save = h_save, .load = h_load, .forget = h_forget,
-    .cheats = h_cheats, .cheat = h_cheat, .set_cheat = h_set_cheat, .pads = h_pads, .pad = h_pad,
+    .fast = h_fast, .cheats = h_cheats, .cheat = h_cheat, .set_cheat = h_set_cheat, .pads = h_pads, .pad = h_pad,
     .players = h_players, .renew = h_renew, .exit = h_exit };
 
 /* ---- drawing ---- */

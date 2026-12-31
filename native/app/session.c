@@ -21,6 +21,7 @@
 #include "native/core/core.h"
 #include "native/core/mods.h"
 #include "native/core/options.h"
+#include "native/dev/dev.h"
 #include "native/kernel/kernel.h"
 #include "native/state/save.h"
 #include "native/hle/hle_native.h"
@@ -162,6 +163,21 @@ const char *nc_session_save(const char *path)
 bool nc_session_states_available(void)
 {
     return nc_session_state() == NC_SESSION_RUNNING && hle_pb_active();
+}
+
+static bool g_fast;
+
+bool nc_session_fast(void)
+{
+    return g_fast;
+}
+
+bool nc_session_fast_forward(bool on)
+{
+    g_fast = on && nc_session_states_available();
+    nc_dev_nv2a_fast(g_fast);
+    nc_log("hakuX-app", "fast forward %s", g_fast ? "on" : "off");
+    return g_fast;
 }
 
 bool nc_session_take_state_request(char *v, size_t n)

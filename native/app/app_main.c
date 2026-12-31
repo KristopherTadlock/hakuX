@@ -102,6 +102,13 @@ EXPORT JNIEXPORT jstring JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_n
     return (*env)->NewStringUTF(env, v);
 }
 
+/* The fast forward hotkey: the other way; whether it is on now. */
+EXPORT JNIEXPORT jboolean JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nativeFastForward(JNIEnv *env,
+                                                                                            jclass cls)
+{
+    return nc_session_fast_forward(!nc_session_fast());
+}
+
 /* Savestates work for the running game: push-buffer mode only. */
 EXPORT JNIEXPORT jboolean JNICALL Java_com_rfandango_haku_1x_NativeCoreActivity_nativeStatesAvailable(JNIEnv *env,
                                                                                                 jclass cls)

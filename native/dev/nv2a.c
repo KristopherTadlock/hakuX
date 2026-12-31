@@ -692,6 +692,13 @@ static uint64_t next_vblank(uint64_t prev)
     return next + (uint64_t)c;
 }
 
+static bool g_fast;                 /* nc_dev_nv2a_fast */
+
+void nc_dev_nv2a_fast(bool on)
+{
+    __atomic_store_n(&g_fast, on, __ATOMIC_RELAXED);
+}
+
 /* Uncapped (the app's setting: HAKUX_HLE_UNCAP; debug.hakux.uncap 1 / 0
  * on demand), read by the vblank thread now and then. */
 static bool uncapped(void)
@@ -707,7 +714,7 @@ static bool uncapped(void)
             on = atoi(v) != 0;
         }
     }
-    return on;
+    return on || __atomic_load_n(&g_fast, __ATOMIC_RELAXED);
 }
 
 #define EARLY_GAP_NS 1000000ull     /* uncapped: early vblanks at most this often */

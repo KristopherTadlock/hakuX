@@ -904,6 +904,25 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     }
   }
 
+  /* Save state, load state, fast forward, over the game alone: an open dialog
+   * has the keys, and the editor keeps them. */
+  private fun onHotkey(key: Int) {
+    if (editorBar != null) return
+    if (key == KeyEvent.KEYCODE_F6) {
+      toast(getString(if (nativeFastForward()) R.string.hotkey_fast_on else R.string.hotkey_fast_off))
+    } else if (!nativeStatesAvailable()) {
+      toast(getString(R.string.hotkey_no_states))
+    } else if (key == KeyEvent.KEYCODE_F2) {
+      saveStates.save(HOT_SLOT)
+    } else if (saveStates.state(HOT_SLOT).exists()) {
+      saveStates.load(HOT_SLOT)
+    } else {
+      toast(getString(R.string.hotkey_no_state, HOT_SLOT))
+    }
+  }
+
+  private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
   @Deprecated("Android 12 and older; newer ones call the OnBackInvokedCallback.")
   override fun onBackPressed() = onBack()
 
@@ -920,6 +939,13 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     if (event.keyCode == KeyEvent.KEYCODE_BACK && router?.bindsKey(event) != true) {
       if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
         onBack()
+      }
+      return true
+    }
+    /* The hotkeys' keys, a keyboard's or Thimsy's, once let go (linux_keys.c's on Linux) */
+    if (event.keyCode in HOTKEYS && router?.bindsKey(event) != true) {
+      if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+        onHotkey(event.keyCode)
       }
       return true
     }
@@ -1017,6 +1043,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
 
   companion object {
     private const val TAG = "hakuX-native"
+    /* save state, load state, fast forward: the keys Thimsy sends every emulator */
+    private val HOTKEYS = setOf(KeyEvent.KEYCODE_F2, KeyEvent.KEYCODE_F4, KeyEvent.KEYCODE_F6)
+    /** The slot they save to and load from: the last one, away from the ones the menu offers first. */
+    private const val HOT_SLOT = SaveStateStore.SLOTS
     const val EXTRA_DVD_URI = "dvdUri"
     /** Boot the XBE of the saved launch data page (a title's XLaunchNewImage). */
     const val EXTRA_RELAUNCH = "relaunch"
@@ -1129,6 +1159,10 @@ class NativeCoreActivity : SDLActivity(), InputManager.InputDeviceListener {
     /** debug: a new debug.hakux.state request ("save:<slot>", "load:<slot>"), or null. */
     @JvmStatic
     external fun nativeTakeStateRequest(): String?
+
+    /** Fast forward, the other way: whether it is on now. */
+    @JvmStatic
+    external fun nativeFastForward(): Boolean
 
     /** Savestates work for the running game (push-buffer mode). */
     @JvmStatic

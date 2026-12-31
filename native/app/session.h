@@ -47,6 +47,10 @@ void nc_session_get_overlay(NcPadState *s);
 const char *nc_session_save(const char *path);
 /* They work for the running game: push-buffer mode only. */
 bool nc_session_states_available(void);
+/* Fast forward (nc_dev_nv2a_fast), on or off: whether it is on now. It works
+ * in push-buffer mode only, as savestates; off it stays elsewhere. */
+bool nc_session_fast_forward(bool on);
+bool nc_session_fast(void);
 /* debug: a new value of debug.hakux.state ("save:<slot>", "load:<slot>"), to
  * act on as the menu would (scripted runs); the value found at the first
  * call, "none" and "" do nothing. false: none. */

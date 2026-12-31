@@ -306,6 +306,10 @@
   <string name="state_loading_any">Loading…</string>
   <string name="state_save_failed_title">The state couldn\'t be saved</string>
   <string name="state_load_failed_title">The state can\'t be loaded</string>
+  <string name="hotkey_fast_on">Fast forward on</string>
+  <string name="hotkey_fast_off">Fast forward off</string>
+  <string name="hotkey_no_states">This game\'s state can\'t be saved now.</string>
+  <string name="hotkey_no_state">No state in slot %1$d yet.</string>
   <string name="state_delete">Delete</string>
   <string name="state_delete_title">Delete this state?</string>
   <string name="state_delete_message">The state in slot %1$d will be deleted.</string>

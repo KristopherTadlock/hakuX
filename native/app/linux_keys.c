@@ -96,6 +96,13 @@ static int key_of(unsigned code)
     }
 }
 
+/* The hotkeys, by the keys Thimsy sends every emulator (NativeCoreActivity's
+ * on Android). */
+static int hotkey_of(unsigned code)
+{
+    return code == KEY_F2 ? UI_SAVE : code == KEY_F4 ? UI_LOAD : code == KEY_F6 ? UI_FAST : -1;
+}
+
 void nc_keys_read(void (*key)(UiKey k))
 {
     _Alignas(struct inotify_event) char buf[2048];
@@ -114,6 +121,10 @@ void nc_keys_read(void (*key)(UiKey k))
                 const int c = ev[k].type == EV_KEY && ev[k].value ? key_of(ev[k].code) : -1;
                 if (c >= 0 && (ev[k].value == 1 || c <= UI_RIGHT)) {
                     key((UiKey)c);
+                }
+                const int h = ev[k].type == EV_KEY && ev[k].value == 0 ? hotkey_of(ev[k].code) : -1;
+                if (h >= 0) {           /* let go */
+                    key((UiKey)h);
                 }
             }
         }

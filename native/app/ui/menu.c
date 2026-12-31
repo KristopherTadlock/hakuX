@@ -459,12 +459,37 @@ static void move(UiMenu *m, int to, bool ok)
     }
 }
 
+/* A hotkey, over the game. */
+static void hot(UiMenu *m, UiKey k)
+{
+    const UiHost *h = m->host;
+    int64_t when;
+    if (k == UI_FAST) {
+        toast(m, h->fast(h->user) ? "Fast forward on" : "Fast forward off");
+    } else if (!m->run->states[0] || !h->states(h->user)) {
+        toast(m, "This game's state can't be saved now.");
+    } else if (k == UI_SAVE) {
+        save_state(m, UI_HOT_SLOT);
+    } else if (h->state(h->user, UI_HOT_SLOT, &when)) {
+        const char *err = h->load(h->user, UI_HOT_SLOT);
+        if (err) {
+            message(m, "The state can't be loaded", err);
+        }
+    } else {
+        char s[96];
+        snprintf(s, sizeof(s), "No state in slot %d yet.", UI_HOT_SLOT);
+        toast(m, s);
+    }
+}
+
 void ui_menu_key(UiMenu *m, UiKey k)
 {
     UiBox *b = &m->box;
     if (!ui_menu_open(m)) {
         if (k == UI_MENU) {
             show_menu(m);
+        } else if (k == UI_SAVE || k == UI_LOAD || k == UI_FAST) {
+            hot(m, k);
         }
         return;
     }
@@ -502,6 +527,8 @@ void ui_menu_key(UiMenu *m, UiKey k)
         if (b->kind == UI_BOX_LOAD && on_item) {
             ask_delete(m, m->item[b->focus].slot);
         }
+        break;
+    default:                            /* a hotkey */
         break;
     }
 }

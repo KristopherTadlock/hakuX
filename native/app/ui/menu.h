@@ -21,7 +21,13 @@
 #define UI_STATES 10            /* a game's savestates (SaveStateStore.SLOTS) */
 #define UI_ITEMS 256            /* NC_CHEATS_MAX */
 
-typedef enum UiKey { UI_UP, UI_DOWN, UI_LEFT, UI_RIGHT, UI_OK, UI_BACK, UI_DELETE, UI_MENU } UiKey;
+/* UI_SAVE, UI_LOAD, UI_FAST: the hotkeys, over the game alone (a box open, they do nothing) */
+typedef enum UiKey {
+    UI_UP, UI_DOWN, UI_LEFT, UI_RIGHT, UI_OK, UI_BACK, UI_DELETE, UI_MENU, UI_SAVE, UI_LOAD, UI_FAST
+} UiKey;
+/* The slot the hotkeys save to and load from: the last one, away from the
+ * ones the menu offers first (NativeCoreActivity.HOT_SLOT). */
+#define UI_HOT_SLOT UI_STATES
 
 typedef struct UiHost {
     void *user;
@@ -34,6 +40,8 @@ typedef struct UiHost {
     /* why it can't load, or NULL: the game starts again into it */
     const char *(*load)(void *user, int slot);
     void (*forget)(void *user, int slot);
+    /* fast forward, the other way: whether it is on now */
+    bool (*fast)(void *user);
     /* cheats, in the manifest's order */
     int (*cheats)(void *user);
     const char *(*cheat)(void *user, int i, bool *on);
