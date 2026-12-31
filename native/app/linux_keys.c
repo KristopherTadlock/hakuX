@@ -3,6 +3,7 @@
  * (linux_keys.h), from evdev.
  */
 #include "native/app/linux_keys.h"
+#include "native/app/touch_pad.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -29,8 +30,11 @@ static struct {
     int fd;
     char name[32];
     struct input_absinfo ax, ay;
-    int slot, x, y;
-    bool down, was;             /* as the last report said, and the one before */
+    int slot;
+    struct {
+        int x, y;
+        bool down, was;         /* as the last report said, and the one before */
+    } f[TP_FINGERS];
 } g_ts[SCREENS];
 static int g_nts;
 
@@ -58,9 +62,7 @@ static bool open_screen(int fd, const char *name)
     g_ts[g_nts].fd = fd;
     strcpy(g_ts[g_nts].name, name);
     g_ts[g_nts].slot = 0;
-    g_ts[g_nts].x = g_ts[g_nts].ax.value;
-    g_ts[g_nts].y = g_ts[g_nts].ay.value;
-    g_ts[g_nts].down = g_ts[g_nts].was = false;
+    memset(g_ts[g_nts].f, 0, sizeof(g_ts[g_nts].f));
     g_nts++;
     return true;
 }
@@ -149,7 +151,7 @@ static float part(int v, const struct input_absinfo *a)
     return f < 0 ? 0 : f > 1 ? 1 : f;
 }
 
-static void read_screens(void (*touch)(UiTouch t, float x, float y))
+static void read_screens(void (*touch)(int finger, UiTouch t, float x, float y))
 {
     for (int i = 0; i < g_nts; i++) {
         struct input_event ev[32];
@@ -157,20 +159,26 @@ static void read_screens(void (*touch)(UiTouch t, float x, float y))
         while ((n = read(g_ts[i].fd, ev, sizeof(ev))) > 0) {
             for (size_t k = 0; k < (size_t)n / sizeof(ev[0]); k++) {
                 const struct input_event *e = &ev[k];
+                const int s = g_ts[i].slot;
                 if (e->type == EV_ABS && e->code == ABS_MT_SLOT) {
                     g_ts[i].slot = e->value;
-                } else if (e->type == EV_ABS && g_ts[i].slot == 0) {
+                } else if (e->type == EV_ABS && s >= 0 && s < TP_FINGERS) {
                     if (e->code == ABS_MT_TRACKING_ID) {
-                        g_ts[i].down = e->value >= 0;
+                        g_ts[i].f[s].down = e->value >= 0;
                     } else if (e->code == ABS_MT_POSITION_X) {
-                        g_ts[i].x = e->value;
+                        g_ts[i].f[s].x = e->value;
                     } else if (e->code == ABS_MT_POSITION_Y) {
-                        g_ts[i].y = e->value;
+                        g_ts[i].f[s].y = e->value;
                     }
-                } else if (e->type == EV_SYN && e->code == SYN_REPORT && (g_ts[i].down || g_ts[i].was)) {
-                    touch(!g_ts[i].was ? UI_TOUCH_DOWN : g_ts[i].down ? UI_TOUCH_MOVE : UI_TOUCH_UP,
-                          part(g_ts[i].x, &g_ts[i].ax), part(g_ts[i].y, &g_ts[i].ay));
-                    g_ts[i].was = g_ts[i].down;
+                } else if (e->type == EV_SYN && e->code == SYN_REPORT) {
+                    for (int f = 0; f < TP_FINGERS; f++) {
+                        const bool down = g_ts[i].f[f].down, was = g_ts[i].f[f].was;
+                        if (down || was) {
+                            touch(f, !was ? UI_TOUCH_DOWN : down ? UI_TOUCH_MOVE : UI_TOUCH_UP,
+                                  part(g_ts[i].f[f].x, &g_ts[i].ax), part(g_ts[i].f[f].y, &g_ts[i].ay));
+                            g_ts[i].f[f].was = down;
+                        }
+                    }
                 }
             }
         }
@@ -181,7 +189,7 @@ static void read_screens(void (*touch)(UiTouch t, float x, float y))
     }
 }
 
-void nc_keys_read(void (*key)(UiKey k), void (*touch)(UiTouch t, float x, float y))
+void nc_keys_read(void (*key)(UiKey k), void (*touch)(int finger, UiTouch t, float x, float y))
 {
     _Alignas(struct inotify_event) char buf[2048];
     ssize_t n = g_watch >= 0 ? read(g_watch, buf, sizeof(buf)) : 0;

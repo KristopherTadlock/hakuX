@@ -12,7 +12,7 @@
 enum { FATAL_DRIVER = 1, FATAL_TITLE, FATAL_STATE, FATAL_GPU_LOST, FATAL_BOOT };
 
 /* the menu's items */
-enum { M_PLAYERS, M_SAVE, M_LOAD, M_CHEATS, M_EXIT };
+enum { M_PLAYERS, M_SAVE, M_LOAD, M_CHEATS, M_EXIT, M_EDIT, M_SHOW };
 /* a player's: a controller's place in the host's list, or these */
 enum { P_AUTO = -1, P_OFF = -2 };
 
@@ -98,6 +98,10 @@ static void show_menu(UiMenu *m)
 {
     const UiHost *h = m->host;
     box(m, UI_BOX_MENU, "");
+    if (h->controls_shown) {
+        say(add(m, M_EDIT)->text, "Edit on-screen controls");
+        say(add(m, M_SHOW)->text, h->controls_shown(h->user) ? "Hide on-screen controls" : "Show on-screen controls");
+    }
     say(add(m, M_PLAYERS)->text, "Controllers");
     if (m->run->states[0] && h->states(h->user)) {
         say(add(m, M_SAVE)->text, "Save state");
@@ -384,6 +388,14 @@ static void chosen(UiMenu *m, UiItem *it)
     switch (m->box.kind) {
     case UI_BOX_MENU:
         switch (it->id) {
+        case M_EDIT:
+            close_box(m);
+            m->host->controls_edit(m->host->user);
+            break;
+        case M_SHOW:
+            close_box(m);
+            m->host->controls_toggle(m->host->user);
+            break;
         case M_PLAYERS:
             show_players(m);
             break;

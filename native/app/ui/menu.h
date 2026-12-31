@@ -54,6 +54,11 @@ typedef struct UiHost {
     /* a new identity for this console, the game from its start again; false: not saved */
     bool (*renew)(void *user);
     void (*exit)(void *user);
+    /* the on-screen controls (NULL: none): whether they show, the other way,
+     * and their editor */
+    bool (*controls_shown)(void *user);
+    void (*controls_toggle)(void *user);
+    void (*controls_edit)(void *user);
 } UiHost;
 
 typedef enum UiBoxKind {

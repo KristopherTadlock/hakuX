@@ -12,8 +12,8 @@
 #include "native/app/ui/menu.h"
 
 void nc_keys_start(void);
-/* Each press (and repeat) since the last read, and the first finger on a
- * touchscreen, at x, y of the panel (0..1). */
-void nc_keys_read(void (*key)(UiKey k), void (*touch)(UiTouch t, float x, float y));
+/* Each press (and repeat) since the last read, and each finger on a
+ * touchscreen (its slot), at x, y of the panel (0..1). */
+void nc_keys_read(void (*key)(UiKey k), void (*touch)(int finger, UiTouch t, float x, float y));
 
 #endif

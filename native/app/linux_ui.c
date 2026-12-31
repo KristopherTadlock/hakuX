@@ -9,8 +9,10 @@
  */
 #include "native/app/linux_ui.h"
 #include "native/app/app.h"
+#include "native/app/linux_pad_ui.h"
 #include "native/app/linux_pads.h"
 #include "native/app/session.h"
+#include "native/app/touch_pad.h"
 #include "native/app/ui/draw.h"
 #include "native/core/cheats.h"
 #include "native/hle/hle_native.h"
@@ -43,7 +45,9 @@
 #define JPEG_QUALITY 90
 
 /* the presenter's layers, from the lowest */
-enum { L_HELD, L_FPS, L_BUILD, L_DIM, L_BOX, L_TOAST };
+/* (linux_pad_ui.c's controls after L_HELD, its editor's bar after L_BUILD) */
+enum { L_HELD, L_FPS = 1 + TP_COUNT, L_BUILD, L_DIM = L_BUILD + 2, L_BOX, L_TOAST };
+_Static_assert(L_TOAST + 1 == HLE_LAYERS, "the presenter's layers");
 
 /* A state being saved, one step after another. */
 typedef enum SaveStep { S_NONE, S_SAVING, S_SAVED, S_CLEAN, S_SHOT, S_DONE } SaveStep;
@@ -422,7 +426,23 @@ static void h_exit(void *u)
     g_ui.want = NC_UI_EXIT;
 }
 
+static bool h_controls_shown(void *u)
+{
+    return nc_padui_shown();
+}
+
+static void h_controls_toggle(void *u)
+{
+    nc_padui_toggle();
+}
+
+static void h_controls_edit(void *u)
+{
+    nc_padui_edit();
+}
+
 static const UiHost k_host = {
+    .controls_shown = h_controls_shown, .controls_toggle = h_controls_toggle, .controls_edit = h_controls_edit,
     .pause = h_pause, .states = h_states, .state = h_state, .save = h_save, .load = h_load, .forget = h_forget,
     .fast = h_fast, .cheats = h_cheats, .cheat = h_cheat, .set_cheat = h_set_cheat, .pads = h_pads, .pad = h_pad,
     .players = h_players, .renew = h_renew, .exit = h_exit };
@@ -600,6 +620,7 @@ void nc_ui_start(struct HleWindow *win, const char *runfile, const char *hdd, co
         return;
     }
     hle_wsi_size(win, &g_ui.w, &g_ui.h);
+    nc_padui_start(g_ui.w, g_ui.h, hdd);
     if (state) {
         char p[600], line[64];
         snprintf(g_ui.state, sizeof(g_ui.state), "%s", state);
@@ -636,20 +657,34 @@ bool nc_ui_open(void)
 
 void nc_ui_key(UiKey k)
 {
+    if (nc_padui_editing()) {           /* as Android's back: the editor, dropped */
+        if (k == UI_BACK || k == UI_MENU) {
+            nc_padui_cancel();
+        }
+        return;
+    }
     if (g_ui.font && g_ui.want == NC_UI_NOTHING) {
         ui_menu_key(&g_ui.menu, k);
     }
 }
 
-void nc_ui_touch(UiTouch t, float x, float y)
+void nc_ui_touch(int finger, UiTouch t, float x, float y)
 {
     if (!g_ui.font || g_ui.want != NC_UI_NOTHING || !g_ui.w) {
         return;
     }
     /* the touchscreen lies as the panel's scanout does */
     ui_touch_turn(kms_turn(getenv("THIMSY_PANEL_ROTATION")), &x, &y);
-    ui_menu_touch(&g_ui.menu, &g_ui.hits, t, x * (float)g_ui.w - (float)(((int)g_ui.w - g_ui.box.w) / 2),
-                  y * (float)g_ui.h - (float)(((int)g_ui.h - g_ui.box.h) / 2));
+    x *= (float)g_ui.w;
+    y *= (float)g_ui.h;
+    if (!nc_ui_open()) {                /* the on-screen controls, and the swipe up */
+        if (nc_padui_touch(finger, (int)t, x, y)) {
+            nc_ui_key(UI_MENU);
+        }
+    } else if (finger == 0) {
+        ui_menu_touch(&g_ui.menu, &g_ui.hits, t, x - (float)(((int)g_ui.w - g_ui.box.w) / 2),
+                      y - (float)(((int)g_ui.h - g_ui.box.h) / 2));
+    }
 }
 
 void nc_ui_tick(void)
@@ -657,6 +692,10 @@ void nc_ui_tick(void)
     if (g_kept_cheats && nc_session_state() == NC_SESSION_RUNNING) {
         keep_cheats();
     }
+    if (nc_ui_open()) {
+        nc_padui_release();
+    }
+    nc_padui_tick(g_ui.layers_off);
     if (!g_ui.font) {
         return;
     }

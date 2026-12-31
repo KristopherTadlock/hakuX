@@ -3,6 +3,7 @@ if(NOT ANDROID)
   add_executable(hakux-game
     "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_main.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_keys.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_pad_ui.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_pads.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/linux_ui.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/app/pad_map.c"

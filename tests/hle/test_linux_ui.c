@@ -175,6 +175,28 @@ static void touch(void)
     HT_CHECK(x == 0.9f && y == 0.25f);
 }
 
+static bool g_shown, g_edited;
+static bool f_controls_shown(void *u) { return g_shown; }
+static void f_controls_toggle(void *u) { g_shown = !g_shown; }
+static void f_controls_edit(void *u) { g_edited = true; }
+
+/* The on-screen controls' entries, when there are any. */
+static void controls_entries(void)
+{
+    UiHost host = k_host;
+    host.controls_shown = f_controls_shown;
+    host.controls_toggle = f_controls_toggle;
+    host.controls_edit = f_controls_edit;
+    game();
+    ui_menu_init(&m, &host, &g_run);
+    HT_CHECK(open_at("Show on-screen controls"));
+    ui_menu_key(&m, UI_OK);
+    HT_CHECK(g_shown && !ui_menu_open(&m) && !g.paused);
+    HT_CHECK(open_at("Edit on-screen controls"));
+    ui_menu_key(&m, UI_OK);
+    HT_CHECK(g_edited && !ui_menu_open(&m));
+}
+
 static void menu_entries(void)
 {
     game();
@@ -460,6 +482,7 @@ int main(void)
 {
     HT_RUN(menu_entries);
     HT_RUN(touch);
+    HT_RUN(controls_entries);
     HT_RUN(hotkeys);
     HT_RUN(focus_moves);
     HT_RUN(saving);

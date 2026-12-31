@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define HLE_LAYERS 6            /* drawn in order, 0 the lowest */
+#define HLE_LAYERS 23           /* drawn in order, 0 the lowest */
 
 /* Any thread: layer n is this picture (iw x ih, RGBA, premultiplied, copied
  * here) over the window's rectangle, from the next refresh on. rgba NULL:
