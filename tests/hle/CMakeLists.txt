@@ -68,6 +68,10 @@ hle_test(test_linux_ui)
 target_sources(test_linux_ui PRIVATE ${REPO_ROOT}/native/app/pad_map.c ${REPO_ROOT}/native/app/ui/menu.c
   ${REPO_ROOT}/native/app/ui/runfile.c)
 target_link_libraries(test_linux_ui m)
+# The on-screen controller Android and Linux share
+hle_test(test_touch_pad)
+target_sources(test_touch_pad PRIVATE ${REPO_ROOT}/native/app/touch_pad.c)
+target_link_libraries(test_touch_pad m)
 add_executable(ui_shots ui_shots.c ${REPO_ROOT}/native/app/pad_map.c ${REPO_ROOT}/native/app/ui/canvas.c
   ${REPO_ROOT}/native/app/ui/draw.c ${REPO_ROOT}/native/app/ui/menu.c ${REPO_ROOT}/native/app/ui/runfile.c
   ${REPO_ROOT}/native/app/ui/stb.c)
