@@ -58,6 +58,32 @@ static int64_t now_ms(void)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* A touchscreen may report the picture's own axes (Thimsy's kernels do,
+ * CU-APPS-TURN-3) or the panel's: its long side says which. */
+static int touch_wide(void)
+{
+    for (int i = 0; i < 32; i++) {
+        char path[32];
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        unsigned char prop[INPUT_PROP_MAX / 8 + 1] = { 0 };
+        struct input_absinfo x, y;
+        const int screen = ioctl(fd, EVIOCGPROP(sizeof(prop)), prop) >= 0 &&
+                           (prop[INPUT_PROP_DIRECT / 8] >> (INPUT_PROP_DIRECT % 8) & 1) &&
+                           ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &x) >= 0 &&
+                           ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &y) >= 0 && x.maximum > x.minimum &&
+                           y.maximum > y.minimum;
+        close(fd);
+        if (screen) {
+            return x.maximum - x.minimum > y.maximum - y.minimum;
+        }
+    }
+    return -1;
+}
+
 static jlong fail(JNIEnv *env, const char *what)
 {
     char msg[512];
@@ -392,32 +418,6 @@ static void put_text(Out *o, const char *s)
         }
         put(o, OUT_TEXT, code, 0, 0);
     }
-}
-
-/* A touchscreen may report the picture's own axes (Thimsy's kernels do,
- * CU-APPS-TURN-3) or the panel's: its long side says which. */
-static int touch_wide(void)
-{
-    for (int i = 0; i < 32; i++) {
-        char path[32];
-        snprintf(path, sizeof(path), "/dev/input/event%d", i);
-        const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) {
-            continue;
-        }
-        unsigned char prop[INPUT_PROP_MAX / 8 + 1] = { 0 };
-        struct input_absinfo x, y;
-        const int screen = ioctl(fd, EVIOCGPROP(sizeof(prop)), prop) >= 0 &&
-                           (prop[INPUT_PROP_DIRECT / 8] >> (INPUT_PROP_DIRECT % 8) & 1) &&
-                           ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &x) >= 0 &&
-                           ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &y) >= 0 && x.maximum > x.minimum &&
-                           y.maximum > y.minimum;
-        close(fd);
-        if (screen) {
-            return x.maximum - x.minimum > y.maximum - y.minimum;
-        }
-    }
-    return -1;
 }
 
 /* A finger's place on the picture (16 bits each), from its place on the screen. */
