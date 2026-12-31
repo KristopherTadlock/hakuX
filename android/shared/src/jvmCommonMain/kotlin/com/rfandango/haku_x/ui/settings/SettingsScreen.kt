@@ -78,6 +78,12 @@ fun SettingsScreen(
   var showHitches by remember { mutableStateOf(prefs.showHitches) }
   var scale by remember { mutableIntStateOf(prefs.renderScale) }
   var aspect by remember { mutableStateOf(prefs.aspectRatio) }
+  var lines by remember { mutableIntStateOf(prefs.linesDrawn) }
+  var linesDialog by remember { mutableStateOf(false) }
+  var cutReflections by remember { mutableStateOf(prefs.cutReflections) }
+  var cutShadows by remember { mutableStateOf(prefs.cutShadows) }
+  var cutLights by remember { mutableStateOf(prefs.cutLights) }
+  var cutGlow by remember { mutableStateOf(prefs.cutGlow) }
   var fxaa by remember { mutableStateOf(prefs.fxaa) }
   var upscale by remember { mutableStateOf(prefs.upscaleFilter) }
   var upscaleDialog by remember { mutableStateOf(false) }
@@ -303,6 +309,44 @@ fun SettingsScreen(
         },
         modifier = Modifier.clickable { scaleDialog = true },
       )
+      ListItem(
+        headlineContent = { Text(stringResource(R.string.settings_lines)) },
+        supportingContent = {
+          Text(
+            "$lines. " + stringResource(R.string.settings_lines_desc) + " " +
+              stringResource(R.string.settings_applies_next_start)
+          )
+        },
+        modifier = Modifier.clickable { linesDialog = true },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_reflections),
+        summary = stringResource(R.string.settings_cut_reflections_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutReflections,
+        onChange = { cutReflections = it; prefs.cutReflections = it },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_shadows),
+        summary = stringResource(R.string.settings_cut_shadows_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutShadows,
+        onChange = { cutShadows = it; prefs.cutShadows = it },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_lights),
+        summary = stringResource(R.string.settings_cut_lights_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutLights,
+        onChange = { cutLights = it; prefs.cutLights = it },
+      )
+      SwitchItem(
+        title = stringResource(R.string.settings_cut_glow),
+        summary = stringResource(R.string.settings_cut_glow_desc) + " " +
+          stringResource(R.string.settings_applies_next_start),
+        checked = cutGlow,
+        onChange = { cutGlow = it; prefs.cutGlow = it },
+      )
       SwitchItem(
         title = stringResource(R.string.settings_fxaa),
         summary = stringResource(R.string.settings_fxaa_desc) + " " +
@@ -439,6 +483,15 @@ fun SettingsScreen(
       onDismiss = { aspectDialog = false },
     )
   }
+  if (linesDialog) {
+    ChoiceDialog(
+      title = stringResource(R.string.settings_lines),
+      options = LINES.map { it to "$it" },
+      current = lines,
+      onPick = { lines = it; prefs.linesDrawn = it; linesDialog = false },
+      onDismiss = { linesDialog = false },
+    )
+  }
   if (upscaleDialog) {
     ChoiceDialog(
       title = stringResource(R.string.settings_upscale),
@@ -493,6 +546,7 @@ private fun themeLabel(value: String) = when (value) {
 
 /** The render scales: native, then 2x to 4x. */
 internal val SCALES = (1..4).toList()
+internal val LINES = listOf(480, 360, 240)
 
 @Composable
 internal fun scaleLabel(value: Int) = if (value == 1) stringResource(R.string.settings_scale_native) else "${value}x"

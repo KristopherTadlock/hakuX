@@ -12,6 +12,11 @@ enum class GameSetting(val key: String) {
   PREBUILD_SHADERS("prebuild_shaders"),
   CONSOLE_TIMING("console_timing"),
   ASPECT("aspect"),
+  LINES("lines"),
+  CUT_REFLECTIONS("cut_reflections"),
+  CUT_SHADOWS("cut_shadows"),
+  CUT_LIGHTS("cut_lights"),
+  CUT_GLOW("cut_glow"),
   FXAA("fxaa"),
   UPSCALE("upscale"),
   LANGUAGE("language"),
@@ -92,6 +97,15 @@ class RunSettings(private val platform: AppPlatform, private val game: GameOverr
   /** A debug build's setting (off for A/B); always on in the others. */
   val consoleTiming get() = !platform.build.debug || bool(GameSetting.CONSOLE_TIMING, app.consoleTiming)
   val aspectRatio get() = text(GameSetting.ASPECT, app.aspectRatio)
+  val linesDrawn get() = game?.get(GameSetting.LINES)?.toIntOrNull() ?: app.linesDrawn
+  /** The parts left out, by the core's names for them ("cut="). */
+  val cuts: List<String>
+    get() = listOfNotNull(
+      "reflections".takeIf { bool(GameSetting.CUT_REFLECTIONS, app.cutReflections) },
+      "shadows".takeIf { bool(GameSetting.CUT_SHADOWS, app.cutShadows) },
+      "lights".takeIf { bool(GameSetting.CUT_LIGHTS, app.cutLights) },
+      "glow".takeIf { bool(GameSetting.CUT_GLOW, app.cutGlow) },
+    )
   val fxaa get() = bool(GameSetting.FXAA, app.fxaa)
   val upscaleFilter get() = text(GameSetting.UPSCALE, app.upscaleFilter)
   val language get() = text(GameSetting.LANGUAGE, app.language)

@@ -50,6 +50,11 @@ private val SECTIONS: List<Pair<Int, List<Overridable>>> = listOf(
   ),
   R.string.settings_section_graphics to listOf(
     Overridable(GameSetting.RENDER_SCALE, R.string.settings_scale, SCALES.map { "$it" }, { it.renderScale.toString() }, { scaleLabel(it.toInt()) }),
+    Overridable(GameSetting.LINES, R.string.settings_lines, LINES.map { "$it" }, { it.linesDrawn.toString() }, { it }),
+    Overridable(GameSetting.CUT_REFLECTIONS, R.string.settings_cut_reflections, ON_OFF, { it.cutReflections.toString() }, { onOff(it) }),
+    Overridable(GameSetting.CUT_SHADOWS, R.string.settings_cut_shadows, ON_OFF, { it.cutShadows.toString() }, { onOff(it) }),
+    Overridable(GameSetting.CUT_LIGHTS, R.string.settings_cut_lights, ON_OFF, { it.cutLights.toString() }, { onOff(it) }),
+    Overridable(GameSetting.CUT_GLOW, R.string.settings_cut_glow, ON_OFF, { it.cutGlow.toString() }, { onOff(it) }),
     Overridable(GameSetting.FXAA, R.string.settings_fxaa, ON_OFF, { it.fxaa.toString() }, { onOff(it) }),
     Overridable(GameSetting.UPSCALE, R.string.settings_upscale, UPSCALERS, { it.upscaleFilter }, { stringResource(upscaleLabel(it)) }),
     Overridable(GameSetting.ASYNC_SHADERS, R.string.settings_async_shaders, ON_OFF, { it.asyncShaders.toString() }, { onOff(it) }),

@@ -191,6 +191,16 @@
   <string name="settings_aspect_4_3">4:3</string>
   <string name="settings_aspect_16_9">16:9 (widescreen games)</string>
   <string name="settings_aspect_stretch">Stretch to the screen</string>
+  <string name="settings_lines">Lines drawn</string>
+  <string name="settings_lines_desc">Fewer lines are faster and less sharp. 480 draws the whole picture.</string>
+  <string name="settings_cut_reflections">Leave out reflections</string>
+  <string name="settings_cut_reflections_desc">Draws reflections less often. Faster in games that use them.</string>
+  <string name="settings_cut_shadows">Leave out shadows</string>
+  <string name="settings_cut_shadows_desc">Everything is lit where a shadow would fall.</string>
+  <string name="settings_cut_lights">Leave out dynamic lights</string>
+  <string name="settings_cut_lights_desc">Point and spot lights are off. A game that lights with its own shaders is not changed.</string>
+  <string name="settings_cut_glow">Leave out glow</string>
+  <string name="settings_cut_glow_desc">No bloom or glow around bright things.</string>
   <string name="settings_fxaa">FXAA anti-aliasing</string>
   <string name="settings_fxaa_desc">Smooths jagged edges of each frame. Most useful at low resolution scales: a scale above the screen\'s already smooths them.</string>
   <string name="settings_upscale">Upscaling filter</string>

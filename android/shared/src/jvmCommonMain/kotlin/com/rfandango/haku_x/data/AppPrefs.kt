@@ -97,6 +97,28 @@ class AppPrefs(private val platform: AppPlatform) {
     get() = sp.getString(PREF_ASPECT, ASPECT_AUTO) ?: ASPECT_AUTO
     set(value) = sp.edit { putString(PREF_ASPECT, value) }
 
+  /** Lines the game's picture is drawn with: 480 (all), 360 or 240 (read at game start). */
+  var linesDrawn: Int
+    get() = sp.getInt(PREF_LINES, 480)
+    set(value) = sp.edit { putInt(PREF_LINES, value) }
+
+  /* Parts of a game's picture left out for speed, off unless asked for (read at game start). */
+  var cutReflections: Boolean
+    get() = sp.getBoolean(PREF_CUT_REFLECTIONS, false)
+    set(value) = sp.edit { putBoolean(PREF_CUT_REFLECTIONS, value) }
+
+  var cutShadows: Boolean
+    get() = sp.getBoolean(PREF_CUT_SHADOWS, false)
+    set(value) = sp.edit { putBoolean(PREF_CUT_SHADOWS, value) }
+
+  var cutLights: Boolean
+    get() = sp.getBoolean(PREF_CUT_LIGHTS, false)
+    set(value) = sp.edit { putBoolean(PREF_CUT_LIGHTS, value) }
+
+  var cutGlow: Boolean
+    get() = sp.getBoolean(PREF_CUT_GLOW, false)
+    set(value) = sp.edit { putBoolean(PREF_CUT_GLOW, value) }
+
   /** FXAA over each frame before it's scaled to the screen (read at game start). */
   var fxaa: Boolean
     get() = sp.getBoolean(PREF_FXAA, false)
@@ -245,6 +267,11 @@ class AppPrefs(private val platform: AppPlatform) {
     const val PREF_ASPECT = "aspect_ratio"
     const val ASPECT_AUTO = "auto"
     const val PREF_FXAA = "fxaa"
+    const val PREF_LINES = "lines_drawn"
+    const val PREF_CUT_REFLECTIONS = "cut_reflections"
+    const val PREF_CUT_SHADOWS = "cut_shadows"
+    const val PREF_CUT_LIGHTS = "cut_lights"
+    const val PREF_CUT_GLOW = "cut_glow"
     const val PREF_UPSCALE = "upscale_filter"
     const val UPSCALE_BILINEAR = "bilinear"
     const val UPSCALE_SGSR = "sgsr"

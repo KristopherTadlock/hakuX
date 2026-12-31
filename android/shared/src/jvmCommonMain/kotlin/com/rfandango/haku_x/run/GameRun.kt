@@ -65,6 +65,9 @@ class GameRun(
     add("aspect=${settings.aspectRatio}")
     /* Anti-aliasing: FXAA over each frame, and how a picture smaller than
      * the screen is scaled up (a larger one is averaged down). */
+    /* Less to draw, for a device that can't draw it all. */
+    if (settings.linesDrawn != 480) add("lines=${settings.linesDrawn}")
+    if (settings.cuts.isNotEmpty()) add("cut=" + settings.cuts.joinToString(","))
     add("fxaa=${if (settings.fxaa) 1 else 0}")
     add("upscale=${settings.upscaleFilter}")
     /* The console's video settings (widescreen, 480p/720p/1080i, the cable)

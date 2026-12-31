@@ -52,11 +52,12 @@ class GameRunTest {
       screenFormat = AppPrefs.FORMAT_WIDESCREEN; video480p = false; video720p = true; video1080i = true; pal60 = true
       avPack = AppPrefs.AV_SVIDEO; language = "ja"; clockOffset = -5000L
       asyncShaders = false; prebuildShaders = false; consoleTiming = false
+      linesDrawn = 240; cutShadows = true; cutReflections = true
     }
     val disc = home.disc("a.iso", 0x12345678, 3)
     assertEquals(
       listOf(
-        "version=1.3.0", "uncap", "scale=3", "aspect=16:9", "fxaa=1", "upscale=sgsr", "video=470000", "avpack=svideo", "lang=2",
+        "version=1.3.0", "uncap", "scale=3", "aspect=16:9", "lines=240", "cut=reflections,shadows", "fxaa=1", "upscale=sgsr", "video=470000", "avpack=svideo", "lang=2",
         "clock=-5000", "tz=-480", "asyncpipe=0", "prebuild=0", "devtime=0", "pads=1",
       ),
       GameRun(p, disc.path).options("x"),
