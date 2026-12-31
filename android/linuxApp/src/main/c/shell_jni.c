@@ -49,6 +49,7 @@ static int64_t g_hotplug_until;
 static int (*g_hook_rotation)(void);    /* the plane hook's: a turn changed while the app runs */
 static bool g_sdl_turns;                /* Thimsy's SDL turns the picture itself */
 static int g_turn;                      /* the picture's turn on the panel, counter-clockwise */
+static int g_touch_wide = -1;           /* the touchscreen's own axes: wider than high; -1: none */
 
 static int64_t now_ms(void)
 {
@@ -278,6 +279,7 @@ JNIEXPORT void JNICALL FN(open)(JNIEnv *env, jobject thiz, jint width, jint heig
     SDL_ShowCursor(SDL_DISABLE);
     SDL_StopTextInput();                /* on from the start, in SDL2 */
     find_turn();
+    g_touch_wide = touch_wide();
     const char *driver = SDL_GetCurrentVideoDriver();
     if (driver && (!strcmp(driver, "KMSDRM") || !strcmp(driver, "kmsdrm") || !strcmp(driver, "offscreen"))) {
         wait_open();                    /* no window system: input is the devices' alone */
@@ -392,7 +394,33 @@ static void put_text(Out *o, const char *s)
     }
 }
 
-/* A finger's place on the picture (16 bits each), from its place on the panel. */
+/* A touchscreen may report the picture's own axes (Thimsy's kernels do,
+ * CU-APPS-TURN-3) or the panel's: its long side says which. */
+static int touch_wide(void)
+{
+    for (int i = 0; i < 32; i++) {
+        char path[32];
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        const int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        unsigned char prop[INPUT_PROP_MAX / 8 + 1] = { 0 };
+        struct input_absinfo x, y;
+        const int screen = ioctl(fd, EVIOCGPROP(sizeof(prop)), prop) >= 0 &&
+                           (prop[INPUT_PROP_DIRECT / 8] >> (INPUT_PROP_DIRECT % 8) & 1) &&
+                           ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &x) >= 0 &&
+                           ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &y) >= 0 && x.maximum > x.minimum &&
+                           y.maximum > y.minimum;
+        close(fd);
+        if (screen) {
+            return x.maximum - x.minimum > y.maximum - y.minimum;
+        }
+    }
+    return -1;
+}
+
+/* A finger's place on the picture (16 bits each), from its place on the screen. */
 static void put_finger(Out *o, const SDL_TouchFingerEvent *f, int action)
 {
     int turn = g_turn;
@@ -400,6 +428,15 @@ static void put_finger(Out *o, const SDL_TouchFingerEvent *f, int action)
         const int live = g_hook_rotation ? g_hook_rotation() : -1;
         const int panel = live >= 0 ? live : env_turn("THIMSY_PANEL_ROTATION");
         turn = (turn + (panel > 0 ? panel : 0)) % 360;
+    }
+    if (turn % 180) {                   /* a quarter turn: not if the touchscreen already matches */
+        int w = 0, h = 0;
+        SDL_GetWindowSize(g_window, &w, &h);
+        const int picture_wide = (w > h) != (g_turn % 180 != 0);
+        if (g_touch_wide == picture_wide) {
+            const int own = env_turn("HAKUX_ROTATION");
+            turn = own > 0 ? own : 0;
+        }
     }
     const float x = SDL_clamp(f->x, 0.f, 1.f), y = SDL_clamp(f->y, 0.f, 1.f);
     const float px = turn == 90 ? 1 - y : turn == 180 ? 1 - x : turn == 270 ? y : x;
