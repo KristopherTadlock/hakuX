@@ -16,6 +16,7 @@
  */
 #include "hw/xbox/hle/base.h"
 #include "hw/xbox/hle/vk/batch.h"
+#include "hw/xbox/hle/vk/batch_idx.h"
 
 #include "hw/xbox/hle/hle.h"
 #include "hw/xbox/hle/vk/vkdev.h"
@@ -29,7 +30,6 @@ void hle_draw_ibuf_lost(void);
  * starts. */
 #define SLOT_INDICES (1u << 20)
 #define SLOTS        HLE_FRAMES
-#define RESTART      0xFFFFFFFFu
 
 static struct VolkDeviceTable R;    /* the real entry points */
 
@@ -43,7 +43,10 @@ static struct {
     VkCommandBuffer cb;             /* NULL: none */
     VkPrimitiveTopology prim;
     uint32_t first, count;          /* its first draw, as it came */
+    const uint16_t *idx;            /* ... its indices (NULL: not an indexed run) */
+    uint32_t ifirst;                /* ... where they are in the buffer it bound */
     uint32_t base;                  /* vertexOffset of the merged draw */
+    uint32_t max;                   /* the highest index written (hle_batch_put) */
     uint32_t istart, n;             /* its indices (absolute index, count); n = 0: not written */
     uint32_t draws;
     uint64_t batches, merged;
@@ -55,13 +58,25 @@ static void flush(void)
     VkCommandBuffer cb = g_b.cb;
     g_b.cb = VK_NULL_HANDLE;
     if (g_b.draws == 1) {
-        R.vkCmdDraw(cb, g_b.count, 1, g_b.first, 0);
+        if (g_b.idx) {
+            R.vkCmdDrawIndexed(cb, g_b.count, 1, g_b.ifirst, (int32_t)g_b.first, 0);
+        } else {
+            R.vkCmdDraw(cb, g_b.count, 1, g_b.first, 0);
+        }
         return;
     }
-    R.vkCmdBindIndexBuffer(cb, g_b.buf, (VkDeviceSize)g_b.istart * 4, VK_INDEX_TYPE_UINT32);
-    R.vkCmdSetPrimitiveRestartEnable(cb, VK_TRUE);
-    R.vkCmdDrawIndexed(cb, g_b.n, 1, 0, (int32_t)g_b.base, 0);
-    R.vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
+    const bool restart = hle_batch_restarts((uint32_t)g_b.prim);
+    uint32_t *hint = g_b.map + g_b.istart - HLE_BATCH_HINT_WORDS;
+    hint[0] = HLE_BATCH_HINT_MARK ^ g_b.n;
+    hint[1] = g_b.max;
+    R.vkCmdBindIndexBuffer(cb, g_b.buf, 0, VK_INDEX_TYPE_UINT32);
+    if (restart) {
+        R.vkCmdSetPrimitiveRestartEnable(cb, VK_TRUE);
+    }
+    R.vkCmdDrawIndexed(cb, g_b.n, 1, g_b.istart, (int32_t)g_b.base, 0);
+    if (restart) {
+        R.vkCmdSetPrimitiveRestartEnable(cb, VK_FALSE);
+    }
     hle_draw_ibuf_lost();               /* the draw path's index buffer is no longer bound */
     g_b.batches++;
     g_b.merged += g_b.draws;
@@ -83,23 +98,57 @@ void hle_batch_install(struct VolkDeviceTable *t)
     wrap_table(t);
 }
 
-/* Writes a strip's indices (relative to the run's base) at the slot's head. */
-static bool put(uint32_t first, uint32_t count, bool restart)
+/* Writes a draw's indices (relative to the run's base) at the slot's head. */
+static bool put(const uint16_t *idx, uint32_t first, uint32_t count, bool next)
 {
-    uint32_t need = count + (restart ? 1 : 0);
+    const uint32_t need = hle_batch_put(NULL, idx, 0, count, next, (uint32_t)g_b.prim, NULL);
     if (g_b.pos + need > SLOT_INDICES || first < g_b.base) {
         return false;
     }
-    uint32_t *p = g_b.map + g_b.slot_base + g_b.pos;
-    if (restart) {
-        *p++ = RESTART;
-    }
-    for (uint32_t i = 0; i < count; i++) {
-        p[i] = first - g_b.base + i;
-    }
+    hle_batch_put(g_b.map + g_b.slot_base + g_b.pos, idx, first - g_b.base, count, next, (uint32_t)g_b.prim,
+                  &g_b.max);
     g_b.pos += need;
     g_b.n += need;
     return true;
+}
+
+/* The draw joins the held run; false when it can't (the run is recorded). */
+static bool join(VkCommandBuffer cb, VkPrimitiveTopology prim, const uint16_t *idx, uint32_t first, uint32_t count)
+{
+    if (g_b.cb == cb && g_b.prim == prim && !g_b.idx == !idx) {
+        if (g_b.draws == 1) {           /* a second one: the first goes in as indices too */
+            g_b.pos += HLE_BATCH_HINT_WORDS;
+            g_b.istart = g_b.slot_base + g_b.pos;
+            g_b.n = 0;
+            g_b.max = 0;
+            if (!put(g_b.idx, g_b.first, g_b.count, false)) {
+                flush();
+                return false;
+            }
+        }
+        if ((!idx || first <= g_b.base + g_b.max + HLE_BATCH_MAX_GAP) && put(idx, first, count, true)) {
+            g_b.draws++;
+            return true;
+        }
+    }
+    if (g_b.cb) {
+        flush();
+    }
+    return false;
+}
+
+static void hold(VkCommandBuffer cb, VkPrimitiveTopology prim, const uint16_t *idx, uint32_t ifirst,
+                 uint32_t first, uint32_t count)
+{
+    g_b.cb = cb;
+    g_b.prim = prim;
+    g_b.idx = idx;
+    g_b.ifirst = ifirst;
+    g_b.first = first;
+    g_b.count = count;
+    g_b.base = first;
+    g_b.draws = 1;
+    g_b.n = 0;
 }
 
 bool hle_batch_draw(VkCommandBuffer cb, VkPrimitiveTopology prim, uint32_t first, uint32_t count)
@@ -107,34 +156,26 @@ bool hle_batch_draw(VkCommandBuffer cb, VkPrimitiveTopology prim, uint32_t first
     if (!g_b.on || !count) {
         return false;
     }
-    if (g_b.cb == cb && g_b.prim == prim) {
-        if (g_b.draws == 1) {           /* a second strip: the first goes in as indices too */
-            g_b.istart = g_b.slot_base + g_b.pos;
-            g_b.n = 0;
-            if (!put(g_b.first, g_b.count, false)) {
-                flush();
-                goto start;
-            }
-        }
-        uint32_t pos = g_b.pos, n = g_b.n;
-        if (put(first, count, true)) {
-            g_b.draws++;
-            return true;
-        }
-        g_b.pos = pos;
-        g_b.n = n;
-        flush();
-    } else if (g_b.cb) {
-        flush();
+    if (!join(cb, prim, NULL, first, count)) {
+        hold(cb, prim, NULL, 0, first, count);
     }
-start:
-    g_b.cb = cb;
-    g_b.prim = prim;
-    g_b.first = first;
-    g_b.count = count;
-    g_b.base = first;
-    g_b.draws = 1;
-    g_b.n = 0;
+    return true;
+}
+
+bool hle_batch_join_indexed(VkCommandBuffer cb, VkPrimitiveTopology prim, const uint16_t *idx,
+                            uint32_t count, uint32_t vfirst)
+{
+    return g_b.on && count && count <= HLE_BATCH_MAX_INDEXED && join(cb, prim, idx, vfirst, count);
+}
+
+bool hle_batch_hold_indexed(VkCommandBuffer cb, VkPrimitiveTopology prim, const uint16_t *idx,
+                            uint32_t ifirst, uint32_t count, uint32_t vfirst)
+{
+    if (!g_b.on || !count || count > HLE_BATCH_MAX_INDEXED) {
+        return false;
+    }
+    batch_before(cb);
+    hold(cb, prim, idx, ifirst, vfirst, count);
     return true;
 }
 

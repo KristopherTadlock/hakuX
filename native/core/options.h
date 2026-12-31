@@ -6,6 +6,10 @@
  *                    vblank (the HLE GPU's HAKUX_HLE_UNCAP)
  *   flex             a late frame's flip gets its vblank early, not a whole
  *                    one later (native/dev/vbl_flex.h, HAKUX_HLE_FLEX)
+ *   lines=N          480 (default), 360 or 240 lines drawn of a 480-line picture
+ *                    (vk/back_int.h, HAKUX_HLE_LINES)
+ *   cut=PART,..      parts of the picture left out: reflections, shadows,
+ *                    lights, glow (hw/xbox/hle/cuts.h, HAKUX_HLE_CUT)
  *   relaunch         a title's reboot into another of its XBEs
  *   loadstate=FILE   boot into a savestate (native/state)
  *   mods=FILE        the run's mods and cheats (native/core/mods.h)

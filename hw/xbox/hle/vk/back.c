@@ -73,7 +73,7 @@ static struct {
     int32_t in_pass;                            /* its query in the open pass, -1 none */
     uint32_t parts[VIS_MAX_PARTS], nparts;
     struct {
-        uint32_t index, div, nparts, parts[VIS_MAX_PARTS];
+        uint32_t index, div, less, nparts, parts[VIS_MAX_PARTS];
         uint32_t report;                        /* guest PA of the device's report, 0 none */
         uint64_t after;                         /* HLE_SURF_PARKED until submitted */
         uint64_t expect;                        /* the value its poller waits for */
@@ -172,6 +172,7 @@ static void cmd_vis_end(const HleCmdVis *c)
     HleVkSurf *vrt = hle_surf_get(g_back.rt);
     uint32_t vsc = vrt ? vrt->scale : g_hle_rscale;
     p->div = MAX(c->div, 1u) * vsc * vsc;               /* guest pixels */
+    p->less = vrt ? vrt->less : 0;
     p->report = c->report;
     p->expect = c->expect;
     p->nparts = g_vis.nparts;
@@ -210,7 +211,7 @@ static void vis_reap(uint64_t completed)
                 sum += n;
             }
         }
-        uint32_t count = (uint32_t)(sum / p->div);
+        uint32_t count = (uint32_t)(sum * 4 / (4 - p->less) / p->div);
         {   /* debug: HAKUX_HLE_VISALL=1 (or debug.hakux.visall=1, live)
              * reports every test fully visible; HAKUX_HLE_VISLOG=<n> (or a new
              * debug.hakux.vislog=<n>) logs the next n results */
@@ -958,6 +959,21 @@ static void flush_idle(void)
 
 uint32_t g_hle_rscale = 1;
 
+uint32_t hle_lines_less(void)
+{
+    static int s_less = -1;
+    int less = __atomic_load_n(&s_less, __ATOMIC_RELAXED);
+    if (less < 0) {
+        char v[PROP_VALUE_MAX] = "";
+        const char *e = getenv("HAKUX_HLE_LINES");
+        hle_prop_get("debug.hakux.lines", v);
+        const int lines = atoi(*v ? v : e ? e : "0");
+        less = hle_host_render_scale() > 1 ? 0 : lines == 240 ? 2 : lines == 360 ? 1 : 0;
+        __atomic_store_n(&s_less, less, __ATOMIC_RELAXED);
+    }
+    return (uint32_t)less;
+}
+
 static void cmd_device(const HleCmdDevice *c, bool reset)
 {
     uint32_t scale = MIN(MAX(hle_host_render_scale(), 1), 4);
@@ -978,9 +994,9 @@ static void cmd_device(const HleCmdDevice *c, bool reset)
     g_back.disp_h = c->disp_h;
     g_back.present_id = c->present_id;
     hle_disp_init(c->disp_w * scale, c->disp_h * scale);
-    hle_log("hakuX-hle-back", "DEVICE_%s %ux%u surfaces=%u present=%u scale=%u",
+    hle_log("hakuX-hle-back", "DEVICE_%s %ux%u surfaces=%u present=%u scale=%u%s",
             reset ? "RESET" : "CREATE", c->disp_w, c->disp_h, c->nsurf, c->present_id,
-            scale);
+            scale, hle_lines_less() == 2 ? ", half the lines" : hle_lines_less() ? ", three quarters of the lines" : "");
 }
 
 /* ---- debug: render-target dump (debug.hakux.rtdump) ---------------------- */
@@ -1819,9 +1835,9 @@ static bool clear_masked(const HleCmdClear *c, HleVkSurf *rt, HleVkSurf *ds, uin
         VkRect2D r = { { 0, 0 }, { w, h } };
         if (c->nrects) {
             int32_t x1 = MAX(c->rect[i].x1 * (int32_t)sc, 0);
-            int32_t y1 = MAX(c->rect[i].y1 * (int32_t)sc, 0);
+            int32_t y1 = MAX(hle_surf_y(rt, c->rect[i].y1), 0);
             int32_t x2 = MIN(c->rect[i].x2 * (int32_t)sc, (int32_t)w);
-            int32_t y2 = MIN(c->rect[i].y2 * (int32_t)sc, (int32_t)h);
+            int32_t y2 = MIN(hle_surf_y(rt, c->rect[i].y2), (int32_t)h);
             if (x2 <= x1 || y2 <= y1) {
                 continue;
             }
@@ -1926,9 +1942,9 @@ static void cmd_clear(const HleCmdClear *c)
         rects[nr++] = (VkClearRect){ { { 0, 0 }, { w, h } }, 0, 1 };
     }
     for (uint32_t i = 0; i < c->nrects && i < HLE_CMD_MAX_RECTS; i++) {
-        int32_t x1 = MAX(c->rect[i].x1 * sc, 0), y1 = MAX(c->rect[i].y1 * sc, 0);
+        int32_t x1 = MAX(c->rect[i].x1 * sc, 0), y1 = MAX(hle_surf_y(rt ? rt : ds, c->rect[i].y1), 0);
         int32_t x2 = MIN(c->rect[i].x2 * sc, (int32_t)w);
-        int32_t y2 = MIN(c->rect[i].y2 * sc, (int32_t)h);
+        int32_t y2 = MIN(hle_surf_y(rt ? rt : ds, c->rect[i].y2), (int32_t)h);
         if (x2 > x1 && y2 > y1) {
             rects[nr++] = (VkClearRect){ { { x1, y1 },
                                            { (uint32_t)(x2 - x1), (uint32_t)(y2 - y1) } },
@@ -2263,7 +2279,7 @@ static void cmd_swap_present(const HleCmdSwap *c)
         hle_disp_size(&dw, &dh);
         /* the part of src shown (HleCmdSwap.src_w / src_h), in its pixels */
         const uint32_t sw = c->src_w ? MIN(src->w, c->src_w * src->scale) : src->w;
-        const uint32_t sh = c->src_h ? MIN(src->h, c->src_h * src->scale) : src->h;
+        const uint32_t sh = c->src_h ? MIN(src->h, (uint32_t)hle_surf_y(src, (int32_t)c->src_h)) : src->h;
         if (!g_gamma.identity && !g_gamma.off && !hle_disp_gamma_consumer() &&
             hle_gamma_pass(cb, g_back.cur, g_gamma.rgb, src, sw, sh, dst, dw, dh)) {
             overlay_blit(cb, dst, dw, dh);
@@ -2319,7 +2335,7 @@ static bool readback_packed(const HleCmdReadback *c, VkBuffer buf, VkDeviceSize 
     hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkImage img = o->img;
     VkImageLayout il = o->general ? VK_IMAGE_LAYOUT_GENERAL : o->layout;
-    if (o->scale > 1) {                         /* the guest gets guest-size texels */
+    if (o->scale > 1 || o->less) {              /* the guest gets guest-size texels */
         img = hle_surf_down(cb, o, il, level, layer, c->w, c->h);
         if (!img) {
             return false;
@@ -2389,7 +2405,7 @@ static void cmd_readback(const HleCmdReadback *c)
         hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkImage img = s->img;
         VkImageLayout il = s->layout;
-        if (s->scale > 1 || w != s->d.w || h != s->d.h) {
+        if (s->scale > 1 || s->less || w != s->d.w || h != s->d.h) {
             /* the guest gets guest-size pixels (or the size asked for:
              * a multisampled display persisted at display size) */
             img = hle_surf_down(cb, s, il, 0, 0, w, h);
@@ -2489,22 +2505,26 @@ static void cmd_copy(const HleCmdCopy *c)
     for (uint32_t i = 0; i < c->nrects && i < HLE_CMD_MAX_RECTS; i++) {
         const HleRect *r = &c->rect[i];
         int32_t w = MIN(MIN(r->x2, (int32_t)s->w / k) - r->x1, (int32_t)d->w / kd - c->x[i]);
-        int32_t h = MIN(MIN(r->y2, (int32_t)s->h / k) - r->y1, (int32_t)d->h / kd - c->y[i]);
+        int32_t h = MIN(MIN(r->y2, hle_surf_lines(s)) - r->y1, hle_surf_lines(d) - c->y[i]);
         if (r->x1 < 0 || r->y1 < 0 || c->x[i] < 0 || c->y[i] < 0 || w <= 0 || h <= 0) {
+            continue;
+        }
+        const int32_t sy1 = hle_surf_y(s, r->y1), sy2 = hle_surf_y(s, r->y1 + h);
+        const int32_t dy1 = hle_surf_y(d, c->y[i]), dy2 = hle_surf_y(d, c->y[i] + h);
+        if (sy2 <= sy1 || dy2 <= dy1) {
             continue;
         }
         cr[n] = (VkImageCopy2){
             .sType = VK_STRUCTURE_TYPE_IMAGE_COPY_2,
-            .srcSubresource = ss, .srcOffset = { r->x1 * k, r->y1 * k, 0 },
-            .dstSubresource = ds, .dstOffset = { c->x[i] * k, c->y[i] * k, 0 },
-            .extent = { (uint32_t)(w * k), (uint32_t)(h * k), 1 } };
+            .srcSubresource = ss, .srcOffset = { r->x1 * k, sy1, 0 },
+            .dstSubresource = ds, .dstOffset = { c->x[i] * k, dy1, 0 },
+            .extent = { (uint32_t)(w * k), (uint32_t)MIN(sy2 - sy1, dy2 - dy1), 1 } };
         br[n] = (VkImageBlit2){
             .sType = VK_STRUCTURE_TYPE_IMAGE_BLIT_2,
             .srcSubresource = ss,
-            .srcOffsets = { { r->x1 * k, r->y1 * k, 0 }, { (r->x1 + w) * k, (r->y1 + h) * k, 1 } },
+            .srcOffsets = { { r->x1 * k, sy1, 0 }, { (r->x1 + w) * k, sy2, 1 } },
             .dstSubresource = ds,
-            .dstOffsets = { { c->x[i] * kd, c->y[i] * kd, 0 },
-                            { (c->x[i] + w) * kd, (c->y[i] + h) * kd, 1 } } };
+            .dstOffsets = { { c->x[i] * kd, dy1, 0 }, { (c->x[i] + w) * kd, dy2, 1 } } };
         n++;
     }
     if (!n) {
@@ -2514,7 +2534,7 @@ static void cmd_copy(const HleCmdCopy *c)
     hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     hle_surf_transition(cb, d, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     hle_surf_written(d);
-    if (s->fmt == d->fmt && k == kd) {
+    if (s->fmt == d->fmt && k == kd && s->less == d->less) {
         VkCopyImageInfo2 ci = {
             .sType = VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2,
             .srcImage = s->img, .srcImageLayout = s->layout,
@@ -2550,7 +2570,7 @@ static void cmd_upload(const HleCmdUpload *c)
     for (uint32_t i = 0; !why && i < c->nrects && i < HLE_CMD_MAX_RECTS; i++) {
         const HleRect *r = &c->rect[i];
         int32_t w = MIN(r->x2 - r->x1, (int32_t)d->w / k - c->x[i]);
-        int32_t h = MIN(r->y2 - r->y1, (int32_t)d->h / k - c->y[i]);
+        int32_t h = MIN(r->y2 - r->y1, hle_surf_lines(d) - c->y[i]);
         if (r->x1 < 0 || r->y1 < 0 || c->x[i] < 0 || c->y[i] < 0 || w <= 0 || h <= 0) {
             continue;
         }
@@ -2579,13 +2599,14 @@ static void cmd_upload(const HleCmdUpload *c)
             .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
             .srcOffsets = { { 0, 0, 0 }, { w, h, 1 } },
             .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-            .dstOffsets = { { c->x[i] * k, c->y[i] * k, 0 },
-                            { (c->x[i] + w) * k, (c->y[i] + h) * k, 1 } } };
+            .dstOffsets = { { c->x[i] * k, hle_surf_y(d, c->y[i]), 0 },
+                            { (c->x[i] + w) * k, hle_surf_y(d, c->y[i] + h), 1 } } };
         VkBlitImageInfo2 bi = {
             .sType = VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2,
             .srcImage = tmp, .srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             .dstImage = d->img, .dstImageLayout = d->layout,
-            .regionCount = 1, .pRegions = &br, .filter = VK_FILTER_NEAREST };
+            .regionCount = 1, .pRegions = &br,
+            .filter = d->less ? VK_FILTER_LINEAR : VK_FILTER_NEAREST };
         T.vkCmdBlitImage2(cb, &bi);
         n++;
     }

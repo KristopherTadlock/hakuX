@@ -82,6 +82,13 @@ static uint32_t surf_scale(const HleSurfDesc *d, VkImageAspectFlags aspect)
     return small ? 1 : g_hle_rscale;
 }
 
+/* A target the size of the screen, or its depth: how much shorter. */
+static uint32_t surf_less(const HleSurfDesc *d, uint32_t scale)
+{
+    return scale == 1 && !d->parent && d->levels <= 1 && d->faces <= 1 &&
+           d->w >= 512 && d->h >= 384 && d->w > d->h && !(d->h & 3) ? hle_lines_less() : 0;
+}
+
 static uint32_t sub_bit(const HleVkSurf *o, uint32_t level, uint32_t face)
 {
     uint32_t i = face * o->nlevels + level;
@@ -273,7 +280,8 @@ HleVkSurf *hle_surf_define(const HleSurfDesc *d)
             s->fmt = surf_format(d->xfmt, &s->aspect, &s->texel_bytes);
             s->scale = surf_scale(d, s->aspect);
             s->w = d->w * s->scale;
-            s->h = d->h * s->scale;
+            s->less = surf_less(d, s->scale);
+            s->h = d->h * s->scale * (4 - s->less) / 4;
             s->layout = VK_IMAGE_LAYOUT_UNDEFINED;
             s->general = d->parent || owner_kind(d);
             s->nlevels = s->nfaces = 1;
@@ -366,6 +374,7 @@ static bool ensure_view(HleVkSurf *s)
     s->img = o->img;
     s->owner_img = o->img;
     s->scale = o->scale;
+    s->less = o->less;
     s->w = MAX(o->w >> s->d.level, 1u);
     s->h = MAX(o->h >> s->d.level, 1u);
     s->fmt = o->fmt;

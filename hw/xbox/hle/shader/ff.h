@@ -260,6 +260,11 @@ extern bool g_hle_glsl_zclamp;
 extern bool g_hle_glsl_fixed;
 size_t hle_glsl_fixed_slots(char *src, size_t cap);
 
+/* Fewer lines (vk/back_int.h hle_lines_less): the target read by texel that
+ * the push block's bit 8 + stage names is as wide as the title's and `less`
+ * quarters lower (a pass of its own over the text). 0: no room. */
+size_t hle_glsl_lines(char *src, size_t cap, unsigned less);
+
 static inline const char *hle_push_glsl(void)
 {
     return g_hle_push_ssbo ? HLE_PUSH_SSBO_GLSL : HLE_PUSH_GLSL;

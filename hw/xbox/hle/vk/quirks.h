@@ -134,6 +134,11 @@ enum {
      * them in the 8 bytes before the indices (pb/pbdraw.c idx_hint) for a
      * PanVK that is told to look there (PANVK_DEBUG=index_hint). */
     HLE_QUIRK_INDEX_HINT = 1u << 20,
+    /* Indexed draws with nothing recorded between them become one
+     * (vk/batch.h hle_batch_join_indexed), and small draws' vertices are
+     * copied side by side so that more of them can (pb/pbdraw.c arena_vtx).
+     * OutRun 2's text and scores: ~250 quads a frame, a draw each. */
+    HLE_QUIRK_JOIN_DRAWS = 1u << 21,
 };
 
 extern uint32_t g_hle_quirks;

@@ -19,6 +19,7 @@
 #include "hw/xbox/hle/tex/xdk_res.h"
 #include "hw/xbox/hle/tex/xg_swizzle.h"
 #include "hw/xbox/hle/mem/barrier.h"
+#include "hw/xbox/hle/cuts.h"
 #include "hw/xbox/hle/prop.h"
 #include "hw/xbox/hle/front/arena.h"
 #include "hw/xbox/hle/mem/guestmem.h"
@@ -140,6 +141,12 @@ typedef struct PbObj {
     bool want;                          /* ... drawn into since its last landing */
     uint8_t unread;                     /* its landings in a row the guest didn't take */
     bool display;                       /* shown: the front-buffer path keeps its memory */
+    /* what the cuts know of it (cuts.h) */
+    HleCutEnv env;
+    bool shadow_map;                    /* a square depth target compared as a shadow map */
+    bool filter;                        /* filter passes were drawn into it */
+    bool glow;                          /* ... and it was blended over the picture */
+    bool needed;                        /* ... or drawn there as it is: never left out */
 } PbObj;
 
 /* A texture the stage registers described: the back end's image of it,
@@ -228,7 +235,8 @@ static struct {
     /* the last program draw's constant block (constants and current
      * attributes), reused while neither changed and the submission it was
      * tagged for is still the one being gathered */
-    uint64_t cgen;                      /* bumped as consts or cur change */
+    uint64_t cgen;                      /* bumped as consts change */
+    uint64_t agen, blk_agen;            /* ... as cur does */
     uint64_t ffgen;                     /* bumped as a register ff_consts reads changes */
     uint64_t blk_gen, blk_ffgen, blk_value;
     uint32_t blk_off;
@@ -308,11 +316,27 @@ static uint32_t arena(uint32_t len, uint8_t **ptr)
     return off;
 }
 
+/* A draw's vertices of `stride` bytes at a multiple of it, so that draws
+ * following one another keep one binding and differ in their first vertex
+ * alone: what lets the back end join them (vk/batch.c). Strides 4 doesn't
+ * divide, or of 0, and without HLE_QUIRK_JOIN_DRAWS: as arena(). */
+static uint32_t arena_vtx(uint32_t len, uint32_t stride, uint8_t **ptr)
+{
+    if (!stride || stride & 3 || !hle_quirk(HLE_QUIRK_JOIN_DRAWS)) {
+        return arena(len, ptr);
+    }
+    const uint32_t off = arena(len + stride, ptr);
+    if (off == HLE_ARENA_FULL) {
+        return off;
+    }
+    const uint32_t at = (off + stride - 1) / stride * stride;
+    *ptr += at - off;
+    return at;
+}
+
 /* A draw's 16-bit indices: the index buffer is bound at the arena's start
  * (firstIndex), so 16 bytes apart will do where 256 wasted ~120 bytes a
- * draw, and back-to-back draws' indices end up contiguous more often (the
- * back end's strip batching). Vertex copies stay 256 apart: their binding
- * offsets then match from draw to draw, which that batching needs. */
+ * draw. */
 static uint32_t arena_idx(uint32_t len, uint8_t **ptr)
 {
     g_phase = 1;
@@ -1291,9 +1315,14 @@ static float zfloat_clear(uint32_t v, bool z24)
     return isfinite(f) ? MIN(f * zfloat_scale(z24), 1.0f) : 1.0f;
 }
 
+static bool cut_env(void);
+
 static void clear(uint32_t flags)
 {
     sync_rt();
+    if (hle_cuts() && cut_env()) {
+        return;                         /* a reflection kept as it is */
+    }
     uint32_t hr = R(NV097_SET_CLEAR_RECT_HORIZONTAL), vr = R(NV097_SET_CLEAR_RECT_VERTICAL);
     /* the rect in logical pixels, the surface's scaled by its antialiasing */
     const int32_t ax = (int32_t)MAX(g_pd.aa_x, 1u), ay = (int32_t)MAX(g_pd.aa_y, 1u);
@@ -1435,8 +1464,11 @@ static void swap_ahead(uint64_t value)
  * it, drawn since the swap before, is shown instead. Double-S.T.E.A.L 2
  * binds a 32 x 16 target after its frame, before its Present, and that went
  * on screen, black, for every frame. */
+static void cuts_poll(void);
+
 static void swap(void)
 {
+    cuts_poll();
     sync_rt();
     if (!g_pd.rt) {
         return;
@@ -2041,6 +2073,9 @@ static uint64_t ff_program(void)
     uint32_t le = R(0x03BC);
     for (unsigned i = 0; i < 8; i++) {
         k.light[i] = (le >> (2 * i)) & 3;
+        if ((hle_cuts() & HLE_CUT_LIGHTS) && k.light[i] > 1) {
+            k.light[i] = 0;
+        }
     }
     for (unsigned s = 0; s < 4; s++) {
         for (unsigned j = 0; j < 4; j++) {
@@ -2325,6 +2360,7 @@ enum {
     SK_DRAW_ARRAYS_ARENA2,
     SK_DRAW_EMPTY,
     SK_DRAW_NO_TARGET,
+    SK_CUT,
     SK_N
 };
 static const char *const k_skip_name[SK_N] = {
@@ -2336,6 +2372,7 @@ static const char *const k_skip_name[SK_N] = {
     "draw_arrays_arena2",
     "draw_empty",
     "draw_no_target",
+    "cut",
 };
 static uint64_t g_skips[SK_N];
 
@@ -2716,6 +2753,7 @@ static uint32_t texture(unsigned s, bool *unset, bool *lin)
     }
     if (best) {
         rt_cpu_sync(best->id);
+        best->shadow_map |= want_depth && best->d.w == best->d.h;
     }
     if (fi && (fi->flags & HLE_FI_LIN) && !want_depth && !dxt && (!best || best->d.pitch)) {
         const uint32_t rect = R(NV097_SET_TEXTURE_IMAGE_RECT + b);
@@ -3318,6 +3356,7 @@ static void emit(HleCmdDraw *d)
      * fixed-function draw's block (ff_consts) holds while none of the
      * registers it is made of changed (ffgen). */
     if (g_pd.blk_ok && g_pd.blk_ff == ff && g_pd.blk_gen == g_pd.cgen &&
+        (g_pd.nimm || g_pd.blk_agen == g_pd.agen) &&        /* (each vertex has its own) */
         (!ff || g_pd.blk_ffgen == g_pd.ffgen) && g_pd.blk_value == hle_fe_last_value()) {
         c_off = g_pd.blk_off;
         g_pd.blk_reused++;
@@ -3338,6 +3377,7 @@ static void emit(HleCmdDraw *d)
         g_pd.blk_ffgen = g_pd.ffgen;
         g_pd.blk_off = c_off;
         g_pd.blk_gen = g_pd.cgen;
+        g_pd.blk_agen = g_pd.agen;
         g_pd.blk_value = hle_fe_last_value();   /* after arena(): it may have kicked */
     }
     rt_first_write(false);
@@ -3466,7 +3506,7 @@ static void draw_inline(void)
     }
     uint32_t len = g_pd.ninl * 4, n = vsize ? len / vsize : 0;
     uint8_t *dst;
-    uint32_t off = n && n <= MAX_IMM ? arena(n * vsize, &dst) : HLE_ARENA_FULL;
+    uint32_t off = n && n <= MAX_IMM ? arena_vtx(n * vsize, vsize, &dst) : HLE_ARENA_FULL;
     if (off == HLE_ARENA_FULL || !sequential(&d, n)) {
         skip(SK_DRAW_INLINE_ARENA);
         return;
@@ -3665,6 +3705,8 @@ static bool vb_realign(HleCmdDraw *d, unsigned b, const uint8_t *src, uint32_t f
     return true;
 }
 
+#define FEW_BYTES 384u                  /* vertices copied rather than read in place */
+
 /* The vertex arrays the indices reach, read in place or copied to the
  * arena, the indices converted for the primitive and rebased. */
 static void draw_arrays(void)
@@ -3731,7 +3773,18 @@ static void draw_arrays(void)
             }
             continue;
         }
-        if (src && vb_in_place() && !hle_barrier_contended(from, len)) {
+        /* A few vertices (a quad of text, of a score) that would need another
+         * binding than the draw before: copied, side by side (arena_vtx).
+         * OutRun 2 has each of its ~250 a frame at an address of its own, a
+         * binding and a draw each. */
+        static uint32_t last_st, last_at;   /* the last draw's, where it was one binding */
+        const uint32_t at = st ? from % st : 0;
+        const bool one = d.nbind == 1 && st && !(st & 3);
+        const bool few = one && len <= FEW_BYTES && hle_quirk(HLE_QUIRK_JOIN_DRAWS) &&
+                         !(last_st == st && last_at == at);
+        last_st = one ? st : 0;
+        last_at = few ? UINT32_MAX : at;
+        if (src && !few && vb_in_place() && !hle_barrier_contended(from, len)) {
             hle_barrier_arm(from, len, hle_fe_last_value() + 1);
             d.guest_vb |= 1u << b;
             d.bind_off[b] = from;
@@ -3740,7 +3793,7 @@ static void draw_arrays(void)
             continue;
         }
         uint8_t *dst;
-        uint32_t off = src ? arena(len, &dst) : HLE_ARENA_FULL;
+        uint32_t off = src ? arena_vtx(len, st, &dst) : HLE_ARENA_FULL;
         if (off == HLE_ARENA_FULL) {
             skip(SK_DRAW_ARRAYS_ARENA);
             return;
@@ -3802,6 +3855,126 @@ static void draw_arrays(void)
     emit(&d);
 }
 
+/* ---- the cuts (cuts.h) ---- */
+
+unsigned g_hle_cuts;
+
+static void cuts_poll(void)
+{
+    static int env = -1;
+    static unsigned polls;
+    if (env < 0) {
+        env = (int)hle_cuts_parse(getenv("HAKUX_HLE_CUT"));
+    } else if (++polls % 64) {
+        return;
+    }
+    char v[PROP_VALUE_MAX] = "";
+    const unsigned cuts = hle_prop_get("debug.hakux.cut", v) > 0 ? hle_cuts_parse(v) : (unsigned)env;
+    if (cuts != g_hle_cuts) {
+        __atomic_store_n(&g_hle_cuts, cuts, __ATOMIC_RELAXED);
+        g_pd.ffgen++;                   /* the fixed-function programs' lights */
+        hle_log("hakuX-hle-pb", "left out:%s%s%s%s%s", cuts ? "" : " nothing",
+                cuts & HLE_CUT_REFLECTIONS ? " reflections" : "", cuts & HLE_CUT_SHADOWS ? " shadows" : "",
+                cuts & HLE_CUT_LIGHTS ? " lights" : "", cuts & HLE_CUT_GLOW ? " glow" : "");
+    }
+}
+
+/* An environment map's face, left out this frame? A square colour target of
+ * 32 to 256 pixels, a power of two, with a depth buffer. */
+static bool cut_env(void)
+{
+    PbObj *o = g_pd.rt_obj;
+    const uint32_t w = g_pd.rt_w;
+    return (hle_cuts() & HLE_CUT_REFLECTIONS) && o && g_pd.ds && w == g_pd.rt_h && w >= 32 && w <= 256 &&
+           !(w & (w - 1)) && hle_cut_env(&o->env, g_pd.swaps);
+}
+
+/* The colour target stage s samples (a cheap look: by its address alone). */
+static PbObj *cut_source(unsigned s)
+{
+    PbObj *best = NULL;
+    const uint32_t pa = R(NV097_SET_TEXTURE_OFFSET + 64 * s) & 0x0FFFFFFFu;
+    for (unsigned i = 0; i < g_pd.nobjs; i++) {
+        PbObj *o = &g_pd.objs[i];
+        if (o->d.pa == pa && o->d.w && (!best || o->bound > best->bound)) {
+            const HleFmtInfo *fi = hle_fmt_info(o->d.xfmt);
+            best = fi && !(fi->flags & HLE_FI_DEPTH) ? o : best;
+        }
+    }
+    return best;
+}
+
+/* A quad that samples only targets: a filter pass into a small one (left out
+ * once its result is known to be blended over the picture), or that blend. */
+static bool cut_glow(void)
+{
+    const uint32_t nv = g_pd.nimm ? g_pd.nimm : g_pd.ninl ? 4 : g_pd.nidx;
+    if (nv > 6 || !g_pd.rt_obj || !g_pd.disp_w || (g_pd.ninl > 6 * 16)) {
+        return false;
+    }
+    PbObj *src[4];
+    unsigned n = 0, filters = 0, others = 0;
+    for (unsigned s = 0; s < 4; s++) {
+        if (R(NV097_SET_TEXTURE_CONTROL0 + 64 * s) & 0x40000000u) {
+            PbObj *o = cut_source(s);
+            if (o) {
+                src[n++] = o;
+                filters += o->filter;
+            } else {
+                others++;
+            }
+        }
+    }
+    if (!n || others) {
+        return false;
+    }
+    if (g_pd.rt_w * 2 <= g_pd.disp_w && g_pd.rt_h * 2 <= g_pd.disp_h) {
+        PbObj *o = g_pd.rt_obj;
+        o->filter = true;
+        bool out = false;
+        for (unsigned i = 0; i < n; i++) {      /* a chain of them ends in one that is known */
+            out |= src[i]->glow;
+        }
+        if (o->glow && !o->needed) {
+            out = true;
+        }
+        for (unsigned i = 0; i < n; i++) {
+            src[i]->glow |= src[i]->filter && o->glow;
+            src[i]->needed |= src[i]->filter && o->needed;
+        }
+        return out && !o->needed;
+    }
+    if (filters != n) {
+        return false;
+    }
+    const bool blend = R(0x0304) & 1;
+    bool needed = false;
+    for (unsigned i = 0; i < n; i++) {
+        src[i]->glow |= blend;
+        src[i]->needed |= !blend;
+        needed |= src[i]->needed;
+    }
+    return blend && !needed;
+}
+
+static bool cut_draw(void)
+{
+    const unsigned cuts = hle_cuts();
+    if (cut_env()) {
+        return true;
+    }
+    if (cuts & HLE_CUT_SHADOWS) {
+        if (g_pd.ds_obj && g_pd.ds_obj->shadow_map) {
+            return true;
+        }
+        /* a shadow volume: counted into the stencil, nothing else written */
+        if ((R(0x032C) & 1) && !R(0x0358) && !(R(0x035C) & 1) && (R(0x030C) & 1)) {
+            return true;
+        }
+    }
+    return (cuts & HLE_CUT_GLOW) && cut_glow();
+}
+
 /* The draw gathered since SET_BEGIN_END. */
 static void draw(void)
 {
@@ -3830,6 +4003,10 @@ static void draw(void)
         }
         return;
     }
+    if (hle_cuts() && cut_draw()) {
+        skip(SK_CUT);
+        return;
+    }
     rt_first_land(false);
     if (g_pd.nimm) {
         draw_imm();
@@ -3845,7 +4022,7 @@ static void draw(void)
 static void attr_set(unsigned a, const float x[4], bool emit_vertex)
 {
     memcpy(g_pd.cur[a], x, 16);
-    g_pd.cgen++;
+    g_pd.agen++;
     if (emit_vertex && g_pd.in_draw && g_pd.nimm < MAX_IMM) {
         memcpy(g_pd.imm + (size_t)g_pd.nimm * ATTRS * 4, g_pd.cur, sizeof(g_pd.cur));
         g_pd.nimm++;

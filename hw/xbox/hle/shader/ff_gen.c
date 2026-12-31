@@ -40,16 +40,10 @@ bool g_hle_glsl_zw;                     /* ff.h */
 bool g_hle_glsl_zclamp;                 /* ff.h */
 bool g_hle_glsl_fixed;                  /* ff.h */
 
-size_t hle_glsl_fixed_slots(char *src, size_t cap)
+typedef struct GlslRw { const char *from, *to; } GlslRw;
+
+static size_t rewrite(char *src, size_t cap, const GlslRw *k_rw, size_t nrw)
 {
-    _Static_assert(HLE_FF_STAGES == 4, "the sizes below");
-    static const struct { const char *from, *to; } k_rw[] = {
-        { "#extension GL_EXT_nonuniform_qualifier : require\n", "" },
-        { "nonuniformEXT(", "(" },
-        { "uTex2D[];", "uTex2D[4];" }, { "uTexCube[];", "uTexCube[4];" },
-        { "uTex3D[];", "uTex3D[4];" }, { "uSmp[];", "uSmp[5];" },
-    };
-    const size_t nrw = sizeof(k_rw) / sizeof(k_rw[0]);
     size_t n = strlen(src), o = 0;
     char *out = malloc(cap);
     if (!out) {
@@ -74,6 +68,27 @@ size_t hle_glsl_fixed_slots(char *src, size_t cap)
     memcpy(src, out, o + 1);
     free(out);
     return o;
+}
+
+size_t hle_glsl_fixed_slots(char *src, size_t cap)
+{
+    _Static_assert(HLE_FF_STAGES == 4, "the sizes below");
+    static const GlslRw k_rw[] = {
+        { "#extension GL_EXT_nonuniform_qualifier : require\n", "" },
+        { "nonuniformEXT(", "(" },
+        { "uTex2D[];", "uTex2D[4];" }, { "uTexCube[];", "uTexCube[4];" },
+        { "uTex3D[];", "uTex3D[4];" }, { "uSmp[];", "uSmp[5];" },
+    };
+    return rewrite(src, cap, k_rw, sizeof(k_rw) / sizeof(k_rw[0]));
+}
+
+size_t hle_glsl_lines(char *src, size_t cap, unsigned less)
+{
+    static const GlslRw k_rw[2] = {
+        { "float(pc.flags >> 24) : 1.0)", "vec2(1.0, 0.75) : vec2(1.0))" },
+        { "float(pc.flags >> 24) : 1.0)", "vec2(1.0, 0.5) : vec2(1.0))" },
+    };
+    return rewrite(src, cap, &k_rw[less > 1], 1);
 }
 
 /* Material colour source s (0 material, 1 vertex diffuse, 2 vertex specular)

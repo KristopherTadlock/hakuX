@@ -27,6 +27,12 @@ void hle_tl_gap_serve(void);
  * image is used. */
 extern uint32_t g_hle_rscale;
 
+/* Fewer lines (option "lines=": HAKUX_HLE_LINES, debug.hakux.lines, 360 or
+ * 240 of a 480-line picture; read once): the quarters targets of the screen's
+ * size are short of, for a GPU that can't fill them all. At the title's own
+ * resolution only. */
+uint32_t hle_lines_less(void);
+
 /* surf.c */
 typedef struct HleVkSurf {
     bool alive;
@@ -34,6 +40,7 @@ typedef struct HleVkSurf {
     HleSurfDesc d;
     uint32_t w, h;              /* image extent (views: their level's), scaled */
     uint32_t scale;             /* host pixels per guest pixel (hle_surf_define) */
+    uint32_t less;              /* quarters of its lines it is short of (hle_lines_less) */
     VkFormat fmt;
     VkImageAspectFlags aspect;
     uint32_t texel_bytes;
@@ -71,6 +78,19 @@ typedef struct HleVkSurf {
      * draw targeted it and the one before (swap count + 1, 0: never) */
     uint64_t drawn_cur, drawn_prev;
 } HleVkSurf;
+
+/* A guest line's place in the surface's image (rounded down): a line of a half image has the
+ * guest line under its middle, for edges as for the primitives drawn. */
+static inline int32_t hle_surf_y(const HleVkSurf *s, int32_t y)
+{
+    return (y * (int32_t)s->scale * (int32_t)(4 - s->less)) >> 2;
+}
+
+/* The image's height in guest lines. */
+static inline int32_t hle_surf_lines(const HleVkSurf *s)
+{
+    return (int32_t)(s->h * 4 / (4 - s->less) / MAX(s->scale, 1u));
+}
 
 /* A pass or copy may write s: its wgen changes (zread.c converts again). */
 void hle_surf_written(HleVkSurf *s);

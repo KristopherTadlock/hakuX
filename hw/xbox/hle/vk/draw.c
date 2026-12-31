@@ -9,6 +9,7 @@
 #include <math.h>
 
 #include "hw/xbox/hle/hle.h"
+#include "hw/xbox/hle/cuts.h"
 #include "hw/xbox/hle/prop.h"
 #include "hw/xbox/hle/hitch.h"
 #include "hw/xbox/hle/tex/xdk.h"
@@ -2096,6 +2097,10 @@ static HlePbResult pipeline_build(const void *key, const uint32_t *tok, uint32_t
                 k->psh ? "combiners" : "stages", k->vs.fvf, (unsigned long long)k->vsh);
         return HLE_PB_FAILED;
     }
+    if (hle_lines_less() && !hle_glsl_lines(fsrc, SRC_MAX, hle_lines_less())) {
+        hle_log("hakuX-hle-pipe", "pixel shader: too long for fewer lines");
+        return HLE_PB_FAILED;
+    }
     if (g_hle_glsl_fixed && !hle_glsl_fixed_slots(fsrc, SRC_MAX)) {
         hle_log("hakuX-hle-pipe", "pixel shader: too long for the draw set's places");
         return HLE_PB_FAILED;
@@ -2478,14 +2483,14 @@ static uint32_t stage_slot(const HleCmdDraw *c, unsigned st, uint32_t rt_id, uin
     } else if (c->tex[st] == rt_id && g_snap_cur >= 0 && g_snap_rt == rt_id &&
                (rt = hle_surf_get(rt_id)) != NULL) {
         slot = g_snap[g_snap_cur].slot;  /* the target, copied before the draw */
-        *flags |= (c->tex_lin >> st & 1) ? (1u << st) | (rt->scale > 1 ? 256u << st : 0) : 0;
+        *flags |= (c->tex_lin >> st & 1) ? (1u << st) | (rt->scale > 1 || rt->less ? 256u << st : 0) : 0;
         return slot;
     } else if (ts && (ts->general || ts->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)) {
         slot = surf_slot(ts, c->tex_ord >> 2 * st & 3);  /* RT as texture (identity) */
         /* linear format: texel coords, of an image at the resolution scale
          * (bit 8 + st) or at 1x (a small target, surf.c surf_scale: its
          * texels are its own, and the scale must not divide them) */
-        *flags |= (c->tex_lin >> st & 1) ? (1u << st) | (ts->scale > 1 ? 256u << st : 0) : 0;
+        *flags |= (c->tex_lin >> st & 1) ? (1u << st) | (ts->scale > 1 || ts->less ? 256u << st : 0) : 0;
     }
     uint32_t id = c->tex[st];
     if (id && !tx && id < 8192 && g_rt_told < 64 && !(g_rt_seen[id >> 3] >> (id & 7) & 1)) {
@@ -3667,7 +3672,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
             }
             /* D3DCMP_* (0x200 + n), or SET_SHADOW_COMPARE_FUNC's word as
              * pushed: the NV2A keeps its low 3 bits */
-            k.pk.shadow |= (lit ? 7 : f & 7) << 4;
+            k.pk.shadow |= (lit || (hle_cuts() & HLE_CUT_SHADOWS) ? 7 : f & 7) << 4;
             static unsigned s_logged;
             if (s_logged < 4) {
                 s_logged++;
@@ -4104,17 +4109,19 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
     uint32_t tw = rt ? rt->d.w : ds->d.w, th = rt ? rt->d.h : ds->d.h;
     uint32_t sw = rt ? rt->w : ds->w, sh = rt ? rt->h : ds->h;
     uint32_t rs = rt ? rt->scale : ds->scale;
+    const HleVkSurf *ts = rt ? rt : ds;
     bool full = !vpc->w || !vpc->h;
     VkRect2D sc = full ? (VkRect2D){ { 0, 0 }, { sw, sh } } :
-                         (VkRect2D){ { (int32_t)(vpc->x * rs), (int32_t)(vpc->y * rs) },
-                                     { vpc->w * rs, vpc->h * rs } };
+                         (VkRect2D){ { (int32_t)(vpc->x * rs), hle_surf_y(ts, (int32_t)vpc->y) },
+                                     { vpc->w * rs, (uint32_t)(hle_surf_y(ts, (int32_t)(vpc->y + vpc->h)) -
+                                                               hle_surf_y(ts, (int32_t)vpc->y)) } };
     if (vpc->clip) {
         /* SetScissors' rectangle replaces the viewport as the clip */
         int32_t x1 = MAX(vpc->cx1, 0), y1 = MAX(vpc->cy1, 0);
         int32_t x2 = MIN(vpc->cx2, (int32_t)tw), y2 = MIN(vpc->cy2, (int32_t)th);
-        sc = (VkRect2D){ { x1 * (int32_t)rs, y1 * (int32_t)rs },
+        sc = (VkRect2D){ { x1 * (int32_t)rs, hle_surf_y(ts, y1) },
                          { x2 > x1 ? (uint32_t)(x2 - x1) * rs : 0,
-                           y2 > y1 ? (uint32_t)(y2 - y1) * rs : 0 } };
+                           y2 > y1 ? (uint32_t)(hle_surf_y(ts, y2) - hle_surf_y(ts, y1)) : 0 } };
     }
     if (g_hle_gpucut == 1 || g_hle_gpucut == 4) {
         sc = (VkRect2D){ { 0, 0 }, { 1, 1 } };  /* debug: next to no fragments */
@@ -4402,7 +4409,11 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         mp.prim = c->prim;
         mp.end = vfirst + c->count;
     }
-    if (c->ib_off != UINT32_MAX) {
+    const bool ijoin = hle_quirk(HLE_QUIRK_JOIN_DRAWS) && !g_probe.nvsh && !g_hle_gpucut;
+    const uint16_t *const idx = c->ib_off != UINT32_MAX ? (const uint16_t *)(g_harena.map + c->ib_off) : NULL;
+    if (idx && ijoin && hle_batch_join_indexed(cb, (VkPrimitiveTopology)c->prim, idx, c->count, vfirst)) {
+        /* one draw with those before it */
+    } else if (idx) {
         /* A strip run still held binds its index buffer as it is recorded,
          * which this draw's own recording would set off after the check
          * below: the draw then read the run's indices. Nightcaster's terrain
@@ -4415,7 +4426,10 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         }
         int q = g_probe.nvsh ? probe_begin(cb, c, vfirst, (uint64_t)(uintptr_t)g_rec.pipe)
                                 : -1;
-        if (g_hle_gpucut != 2) {
+        if (ijoin && hle_batch_hold_indexed(cb, (VkPrimitiveTopology)c->prim, idx, c->ib_off / 2, c->count,
+                                            vfirst)) {
+            /* held for the draws that may follow with nothing between */
+        } else if (g_hle_gpucut != 2) {
             T.vkCmdDrawIndexed(cb, g_hle_gpucut == 4 ? MIN(c->count, 3u) : c->count, 1,
                                c->ib_off / 2, (int32_t)vfirst, 0);
         }

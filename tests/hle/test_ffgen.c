@@ -44,6 +44,20 @@ static void test_ui_quad(void)
     dump("ui", "frag");
 }
 
+/* half the lines: a target read by texel has its own height's double */
+static void test_fewer_lines(void)
+{
+    HleFfPsKey pk = { .nstages = 1 };
+    pk.st[0] = (HleFfStage){ .colorop = 4, .colorarg1 = 2, .colorarg2 = 0,
+                             .alphaop = 4, .alphaarg1 = 2, .alphaarg2 = 0, .resultarg = 1,
+                             .texture = 1 };
+    HT_CHECK(hle_ff_ps_glsl(&pk, buf, sizeof(buf)) > 0);
+    HT_CHECK(hle_glsl_lines(buf, sizeof(buf), 2) == strlen(buf));
+    HT_CHECK(strstr(buf, "? vec2(1.0, 0.5) : vec2(1.0));") != NULL);
+    HT_CHECK(strstr(buf, "pc.flags >> 24") == NULL);
+    dump("half", "frag");
+}
+
 /* no descriptor indexing: the bindless arrays as the draw set's places */
 static void test_fixed_slots(void)
 {
@@ -320,6 +334,7 @@ int main(void)
 {
     HT_RUN(test_ui_quad);
     HT_RUN(test_fixed_slots);
+    HT_RUN(test_fewer_lines);
     HT_RUN(test_zclamp);
     HT_RUN(test_xyz_untextured);
     HT_RUN(test_lighting);

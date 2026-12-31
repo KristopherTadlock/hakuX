@@ -25,6 +25,17 @@ void hle_batch_slot(unsigned slot);
  * later, with the strips that follow it), false to record it now. */
 bool hle_batch_draw(VkCommandBuffer cb, VkPrimitiveTopology prim, uint32_t first, uint32_t count);
 
+/* An indexed draw with nothing recorded since the last one (a title's quads
+ * one by one: text, scores, sparks): its indices, `idx`, join the held
+ * run's, one draw for all. hle_batch_join_indexed: true when they did (the
+ * same topology held, room for them); hle_batch_hold_indexed: true when the
+ * draw is held as a run's first, its 16-bit index buffer already bound at
+ * `ifirst`; false to record it now. */
+bool hle_batch_join_indexed(VkCommandBuffer cb, VkPrimitiveTopology prim, const uint16_t *idx,
+                            uint32_t count, uint32_t vfirst);
+bool hle_batch_hold_indexed(VkCommandBuffer cb, VkPrimitiveTopology prim, const uint16_t *idx,
+                            uint32_t ifirst, uint32_t count, uint32_t vfirst);
+
 /* The run held on cb, recorded now: a run binds its own index buffer, so
  * the draw path records it before relying on the one it bound last. */
 void hle_batch_flush(VkCommandBuffer cb);

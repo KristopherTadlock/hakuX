@@ -227,6 +227,7 @@ static const HleQuirk k_quirks[] = {
     { HLE_QUIRK_PASS_LOOK, "pass_look", panvk_bifrost },
     { HLE_QUIRK_LEAN_PS, "lean_ps", panvk_bifrost },
     { HLE_QUIRK_INDEX_HINT, "index_hint", panvk_bifrost },
+    { HLE_QUIRK_JOIN_DRAWS, "join_draws", panvk_bifrost },
 };
 
 static uint32_t g_defaults;

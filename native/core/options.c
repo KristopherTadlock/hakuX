@@ -33,6 +33,10 @@ bool nc_option(NcOptions *o, const char *arg)
         o->uncap = true;
     } else if (!strcmp(arg, "flex")) {
         o->flex = true;
+    } else if ((v = value(arg, "cut="))) {
+        setenv("HAKUX_HLE_CUT", v, 1);
+    } else if ((v = value(arg, "lines="))) {
+        setenv("HAKUX_HLE_LINES", v, 1);
     } else if (!strcmp(arg, "relaunch")) {
         nc_core_set_relaunch(true);
     } else if (!strcmp(arg, "dash")) {
