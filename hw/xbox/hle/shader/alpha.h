@@ -68,6 +68,10 @@ typedef struct HleD0aMath {
  * c[114] * c[117] + ..., 1 whatever the light. */
 HleD0a hle_vsh_d0a(const uint32_t *tokens, unsigned nslots, HleD0aMath *m);
 
+/* Where oT0.w .. oT3.w, the texture coordinates' q, come from: ONE, INPUT or
+ * CONST for a plain copy, else UNKNOWN. */
+void hle_vsh_texq(const uint32_t *tokens, unsigned nslots, HleD0a q[4]);
+
 /* The lowest value MATH m gives with the constants c, its input between
  * in_lo and in_hi (-INFINITY, INFINITY: not known); -INFINITY if unbounded. */
 float hle_d0a_math_min(const HleD0aMath *m, const uint32_t (*c)[4], float in_lo, float in_hi);

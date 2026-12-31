@@ -287,6 +287,29 @@ static void test_d0a_math_input(void)
     HT_CHECK(hle_d0a_math_min(&m, (const uint32_t (*)[4])c, 0.0f, 0.5f) == 0.75f);
 }
 
+/* where the coordinates' q comes from */
+static void test_texq(void)
+{
+    HleFfhwKey k;
+    HleD0a q[4];
+    memset(&k, 0, sizeof(k));
+    k.magic = HLE_FFHW_MAGIC;
+    k.texmat = 2;                                       /* stage 1 through its matrix */
+    k.texgen[2][3] = HLE_FFHW_TG_EYE;                   /* stage 2's generated */
+    hle_vsh_texq((const uint32_t *)&k, HLE_FFHW_SLOTS, q);
+    HT_CHECK(q[0].kind == HLE_D0A_INPUT && q[0].reg == 9 && q[0].comp == 3);
+    HT_CHECK(q[1].kind == HLE_D0A_UNKNOWN && q[2].kind == HLE_D0A_UNKNOWN);
+    HT_CHECK(q[3].kind == HLE_D0A_INPUT && q[3].reg == 12);
+    uint32_t p[2][4] = {
+        { 0x00000000, 0x0240081B, 0x1436186C, 0x2F20F824 },     /* writes oD0, oD1 only */
+        { 0x00000000, 0x0087601B, 0xC400286C, 0x3070E801 },
+    };
+    hle_vsh_texq(p[0], 2, q);
+    HT_CHECK(q[0].kind == HLE_D0A_ONE && q[3].kind == HLE_D0A_ONE);
+    hle_vsh_texq(p[0], 1, q);                           /* no final instruction */
+    HT_CHECK(q[0].kind == HLE_D0A_UNKNOWN);
+}
+
 int main(void)
 {
     HT_RUN(test_modulate);
@@ -302,5 +325,6 @@ int main(void)
     HT_RUN(test_d0a_program);
     HT_RUN(test_d0a_math);
     HT_RUN(test_d0a_math_input);
+    HT_RUN(test_texq);
     HT_DONE();
 }

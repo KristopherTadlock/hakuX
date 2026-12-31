@@ -272,6 +272,97 @@ static void test_bumpenv(void)
     HT_CHECK(strstr(buf, "t2.rgb *= clamp(l.x * t1.r + l.y, 0.0, 1.0);") != NULL);
 }
 
+/* the lean program (HlePshKey.lean): t0 * v0, fogged by the final combiner */
+static void test_lean(void)
+{
+    uint32_t rs[HLE_PS_REGS] = { 0 };
+    rs[HLE_PS_RGB_IN] = IN4(R_T0, R_V0, R_ZERO, R_ZERO);
+    rs[HLE_PS_ALPHA_IN] = IN4(R_T0 | CH_A, R_V0 | CH_A, R_ZERO, R_ZERO);
+    rs[HLE_PS_RGB_OUT] = R_R0 << 4;
+    rs[HLE_PS_ALPHA_OUT] = R_R0 << 4;
+    rs[HLE_PS_COUNT] = 1;
+    rs[HLE_PS_TEXMODES] = 1 | 1 << 5;                   /* t0, t1 PROJECT2D */
+    rs[HLE_PS_FINAL_ABCD] = 0x130C0300;
+    rs[HLE_PS_FINAL_EFG] = 0x00001C80;
+    HlePshKey k;
+    hle_psh_key(rs, &k);
+    k.fog = 1;
+    k.lean = 1;
+    k.tw1 = 1;                                          /* t0's q is 1, t1's isn't known */
+    k.lin = 2;                                          /* t1 by texel coordinates */
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    dump("psh_lean");
+    HT_CHECK(strstr(buf, "mediump vec4 t0 = samp(0u, vTex0.xyz.xy);") != NULL);
+    HT_CHECK(strstr(buf, "mediump vec4 t1 = samp(1u, nvproj(vTex1).xy);") != NULL);
+    HT_CHECK(strstr(buf, "if ((2u & (1u << s)) != 0u)") != NULL);
+    HT_CHECK(strstr(buf, "pc.tex[") == NULL && strstr(buf, "pc.flags & (") == NULL);
+    HT_CHECK(strstr(buf, "mediump vec3 A = t0.rgb;") != NULL);  /* a texel is never below 0 */
+    HT_CHECK(strstr(buf, "    ab = (ab);") != NULL);            /* 0..1 times 0..1 */
+    HT_CHECK(strstr(buf, "outc = clamp(outc") == NULL);         /* mix(fog, r0) */
+}
+
+/* only what the ranges prove loses its clamp */
+static void test_lean_ranges(void)
+{
+    uint32_t rs[HLE_PS_REGS] = { 0 };
+    rs[HLE_PS_RGB_IN] = IN4(R_T0 | EXPAND, R_V0, R_T1, R_V0 | INVERT);
+    rs[HLE_PS_RGB_OUT] = R_R0 << 8;                     /* r0 = (2 t0 - 1) v0 + t1 (1 - v0) */
+    rs[HLE_PS_RGB_IN + 1] = IN4(R_R0, R_T0, R_R0, R_R0);
+    rs[HLE_PS_RGB_OUT + 1] = R_R0 << 8 | 0x10000;       /* r0 = 2 (r0 t0 + r0 r0) */
+    rs[HLE_PS_COUNT] = 2;
+    rs[HLE_PS_TEXMODES] = 1 | 1 << 5;
+    HlePshKey k;
+    hle_psh_key(rs, &k);
+    k.lean = 1;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    dump("psh_lean_ranges");
+    HT_CHECK(strstr(buf, "vec3 A = (2.0 * t0.rgb - 1.0);") != NULL);
+    HT_CHECK(strstr(buf, "vec3 D = (1.0 - v0.rgb);") != NULL);
+    HT_CHECK(strstr(buf, "    ms = clamp((ms), -1.0, 1.0);") != NULL);      /* -1..2 */
+    HT_CHECK(strstr(buf, "vec3 A = max(r0.rgb, 0.0);") != NULL);            /* below 0 since */
+    HT_CHECK(strstr(buf, "    ms = clamp((ms * 2.0), 0.0, 1.0);") != NULL); /* 0..4 */
+    k.count = 2;                                        /* a MUX on the lowest bit: full precision */
+    k.rgb_out[1] |= 0x4000;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    HT_CHECK(strstr(buf, "mediump") == NULL);
+    k.count = 0x102;                                    /* on the highest: not needed */
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    HT_CHECK(strstr(buf, "mediump vec3 ms") != NULL);
+    k.tex_modes = 1 | 6 << 5;                           /* t0 moves t1's coordinates: read in full */
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    HT_CHECK(strstr(buf, "  vec4 t0 = ") != NULL && strstr(buf, "mediump vec3 ms") != NULL);
+}
+
+/* a shadow buffer compared by the sampler */
+static void test_lean_shadow(void)
+{
+    uint32_t rs[HLE_PS_REGS] = { 0 };
+    rs[HLE_PS_RGB_IN] = IN4(8 + 3, R_V0, R_ZERO, R_ZERO);
+    rs[HLE_PS_RGB_OUT] = R_R0 << 4;
+    rs[HLE_PS_COUNT] = 1;
+    rs[HLE_PS_TEXMODES] = 2 << 15;                      /* t3 PROJECT3D */
+    HlePshKey k;
+    hle_psh_key(rs, &k);
+    k.shadow = 8 | 4 << 4;                              /* stored > r */
+    k.shadow_fmt = 1 << 6;
+    k.lean = 1;
+    k.lin = 8;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    dump("psh_lean_shadow");
+    HT_CHECK(strstr(buf, "texture(sampler2DShadow(uTex2D[3], uSmpS[4]), vec3(uv, clamp(pq.z, 0.0, m) / m))"));
+    HT_CHECK(strstr(buf, "uv /= vec2(textureSize(sampler2D(uTex2D[3], uSmp[0]), 0));") != NULL);
+    HT_CHECK(strstr(buf, "textureGather") == NULL);
+    HT_EQ_U32(hle_psh_shadow_op(4), 1);                 /* r LESS stored */
+    HT_EQ_U32(hle_psh_shadow_op(3), 6);                 /* stored <= r: r GREATER_OR_EQUAL */
+    HT_EQ_U32(hle_psh_shadow_op(2), 2);
+    k.lin = 0;
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    HT_CHECK(strstr(buf, "    uv /= vec2(textureSize(sampler2D(uTex2D[3]") == NULL);
+    k.shadow = 8 | 7 << 4;                              /* always */
+    HT_CHECK(hle_psh_glsl(&k, buf, sizeof(buf), NULL) > 0);
+    HT_CHECK(strstr(buf, "vec4 t3 = vec4(1.0);") != NULL);
+}
+
 static void test_overflow(void)
 {
     uint32_t rs[HLE_PS_REGS] = { 0 };
@@ -290,6 +381,9 @@ int main(void)
     HT_RUN(test_reflect);
     HT_RUN(test_shadow_project);
     HT_RUN(test_bumpenv);
+    HT_RUN(test_lean);
+    HT_RUN(test_lean_ranges);
+    HT_RUN(test_lean_shadow);
     HT_RUN(test_overflow);
     HT_DONE();
 }

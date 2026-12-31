@@ -478,6 +478,63 @@ HleD0a hle_vsh_d0a(const uint32_t *tokens, unsigned nslots, HleD0aMath *m)
     return none;
 }
 
+void hle_vsh_texq(const uint32_t *tokens, unsigned nslots, HleD0a q[4])
+{
+    const HleD0a none = { HLE_D0A_UNKNOWN, 0, 0, false };
+    if (nslots == HLE_FFHW_SLOTS && tokens[0] == HLE_FFHW_MAGIC) {
+        HleFfhwKey k;
+        memcpy(&k, tokens, sizeof(k));
+        for (unsigned s = 0; s < 4; s++) {
+            q[s] = k.texgen[s][3] == HLE_FFHW_TG_OFF && !((k.texmat >> s) & 1) ?
+                   (HleD0a){ HLE_D0A_INPUT, (uint8_t)(9 + s), 3, false } : none;
+        }
+        return;
+    }
+    HleD0a t[13][4], o[4];
+    memset(t, 0, sizeof(t));
+    for (unsigned s = 0; s < 4; s++) {
+        q[s] = none;
+        o[s] = (HleD0a){ HLE_D0A_ONE, 0, 0, false };    /* not written: 1 (vsh.c head()) */
+    }
+    for (unsigned s = 0; s < nslots; s++) {
+        Nv2aVshStep st;
+        memset(&st, 0, sizeof(st));
+        if (nv2a_vsh_parse_step(&st, tokens + 4 * s) != NV2AVPR_SUCCESS) {
+            return;
+        }
+        const Nv2aVshOperation *op[2] = { &st.mac, &st.ilu };
+        HleD0a v[2][4];
+        for (unsigned u = 0; u < 2; u++) {              /* both read before either writes */
+            for (unsigned c = 0; c < 4; c++) {
+                v[u][c] = op[u]->opcode == NV2AOP_MOV ? source(t, &op[u]->inputs[0], c) :
+                          op[u]->opcode == NV2AOP_LIT && c == 3 ? (HleD0a){ HLE_D0A_ONE, 0, 0, false } : none;
+            }
+        }
+        for (unsigned u = 0; u < 2; u++) {
+            for (unsigned i = 0; op[u]->opcode != NV2AOP_NOP && i < 2; i++) {
+                const Nv2aVshOutput *out = &op[u]->outputs[i];
+                const unsigned n = out->index & 15;
+                for (unsigned c = 0; c < 4; c++) {
+                    if (!(((unsigned)out->writemask >> (3 - c)) & 1)) {
+                        continue;
+                    }
+                    if (out->type == NV2ART_TEMPORARY && out->index <= 12) {
+                        t[out->index][c] = v[u][c];
+                    } else if (out->type == NV2ART_OUTPUT && n == 0) {
+                        t[12][c] = v[u][c];             /* oPos reads as R12 */
+                    } else if (out->type == NV2ART_OUTPUT && n >= 9 && n <= 12 && c == 3) {
+                        o[n - 9] = v[u][c].neg ? none : v[u][c];
+                    }
+                }
+            }
+        }
+        if (st.is_final) {
+            memcpy(q, o, sizeof(o));
+            return;
+        }
+    }
+}
+
 /* the NV2A's product: 0 times anything is 0 (vsh.c mulz) */
 static float mulz(float x, float y)
 {

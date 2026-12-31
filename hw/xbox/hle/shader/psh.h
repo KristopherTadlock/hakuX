@@ -52,7 +52,12 @@ typedef struct HlePshKey {
     uint32_t compare;                   /* PSCompareMode */
     uint8_t alpha_test;                 /* ALPHATESTENABLE */
     uint8_t alpha_func;                 /* D3DCMP_* - 0x200 (0..7) */
-    uint8_t flat;
+    uint8_t flat : 1;
+    uint8_t lean : 1;                   /* the shorter program (vk/quirks.h HLE_QUIRK_LEAN_PS): the
+                                           stages' places are fixed (g_hle_glsl_fixed), no
+                                           scaled surface is sampled, no debug view; the
+                                           fields below are its (their bits, 0 without it,
+                                           leave other devices' keys as they were) */
     uint8_t fog;                        /* 0 off; FOGTABLEMODE + 1 (NONE 1 .. LINEAR 4) */
     uint8_t fog_abs;                    /* the factor of |distance|: an NV2A _ABS fog mode
                                            the title pushed (D3D's are never _ABS) */
@@ -72,7 +77,8 @@ typedef struct HlePshKey {
      * range the r coordinate is in: 1 D24 (2^24 - 1), 2 D16, 3 float. */
     uint8_t shadow;
     uint8_t shadow_fmt;
-    uint8_t out_bgra;                   /* 8-bit (B8) target: it stores blue */
+    uint8_t out_bgra : 1;               /* 8-bit (B8) target: it stores blue */
+    uint8_t lin : 4;                    /* lean: stages whose texture takes texel coordinates */
     uint8_t alpha_kill;                 /* stages with D3DTSS_ALPHAKILL (bits 0-3) */
     uint8_t vol;                        /* stages whose texture is a volume (bits 0-3):
                                            2D-coordinate modes fetch it in 3D, as the NV2A
@@ -86,8 +92,9 @@ typedef struct HlePshKey {
     uint8_t fbfetch;                    /* stages (bits 0-3) whose texture is the colour
                                            target drawn into: its pixel, read as the
                                            input attachment (set 2) */
-    uint8_t specular;                   /* SPECULARENABLE: D3D's own final combiner adds
+    uint8_t specular : 1;               /* SPECULARENABLE: D3D's own final combiner adds
                                            v1 (a shader without one) */
+    uint8_t tw1 : 4;                    /* lean: stages whose coordinates' q is always 1 */
     uint8_t sblend;                     /* the NV2A's signed blend equations (ff.h
                                            HleFfPsKey.sblend) */
 } HlePshKey;
@@ -95,6 +102,10 @@ typedef struct HlePshKey {
 
 /* Key from the render-state array (rs[0..56] = the pixel-shader block). */
 void hle_psh_key(const uint32_t *rs, HlePshKey *k);
+
+/* The Vulkan compare op (VkCompareOp) of a lean program's shadow sampler for
+ * SHADOWFUNC func (HlePshKey.shadow bits 4-6) */
+unsigned hle_psh_shadow_op(unsigned func);
 
 /* GLSL into buf; returns its length, 0 when it does not fit. Unsupported
  * texture modes sample as PROJECT2D and set *unsupported (may be NULL). */

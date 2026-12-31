@@ -17,15 +17,25 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "hw/xbox/hle/shader/ff.h"
 #include "hw/xbox/hle/shader/psh.h"
+
+typedef struct Rg {                     /* a value's range */
+    float lo, hi;
+} Rg;
 
 typedef struct Buf {
     char *p;
     size_t cap, len;
     bool overflow;
     const char *half;                   /* the bias mappings' 0.5 (hle_psh_glsl) */
+    /* the lean program: what each register can hold (rgb, alpha), so that no
+     * clamp is spent on a value already inside it, and its precision */
+    bool lean;
+    const char *lp;                     /* "mediump " or "" */
+    Rg reg[16][2];
 } Buf;
 
 static void put(Buf *b, const char *fmt, ...)
@@ -75,8 +85,55 @@ static const char *reg(unsigned r, bool final)
     return k_reg[r & 15];
 }
 
+static Rg rg_mul(Rg x, Rg y)
+{
+    const float p[4] = { x.lo * y.lo, x.lo * y.hi, x.hi * y.lo, x.hi * y.hi };
+    Rg r = { p[0], p[0] };
+    for (unsigned i = 1; i < 4; i++) {
+        r.lo = p[i] < r.lo ? p[i] : r.lo;
+        r.hi = p[i] > r.hi ? p[i] : r.hi;
+    }
+    return r;
+}
+
+static Rg rg_add(Rg x, Rg y)
+{
+    return (Rg){ x.lo + y.lo, x.hi + y.hi };
+}
+
+static Rg rg_join(Rg x, Rg y)
+{
+    return (Rg){ x.lo < y.lo ? x.lo : y.lo, x.hi > y.hi ? x.hi : y.hi };
+}
+
+/* s x + o, s of either sign */
+static Rg rg_line(Rg x, float s, float o)
+{
+    return s < 0 ? (Rg){ x.hi * s + o, x.lo * s + o } : (Rg){ x.lo * s + o, x.hi * s + o };
+}
+
+/* in_expr of the lean program: the clamps a value in range x can need, and
+ * the result's range */
+static Rg lean_in(Buf *b, unsigned map, const char *e, Rg x)
+{
+    const char *l = x.lo < 0 ? "max(" : "", *r = x.lo < 0 ? ", 0.0)" : "";
+    const Rg p = { x.lo < 0 ? 0 : x.lo, x.hi < 0 ? 0 : x.hi };
+    switch (map) {
+    case 0: put(b, "%s%s%s", l, e, r); return p;
+    case 1:
+        put(b, x.lo < 0 || x.hi > 1 ? "(1.0 - clamp(%s, 0.0, 1.0))" : "(1.0 - %s)", e);
+        return rg_line((Rg){ p.lo, p.hi > 1 ? 1 : p.hi }, -1, 1);
+    case 2: put(b, "(2.0 * %s%s%s - 1.0)", l, e, r); return rg_line(p, 2, -1);
+    case 3: put(b, "(-2.0 * %s%s%s + 1.0)", l, e, r); return rg_line(p, -2, 1);
+    case 4: put(b, "(%s%s%s - %s)", l, e, r, b->half); return rg_line(p, 1, -0.5f);
+    case 5: put(b, "(-%s%s%s + %s)", l, e, r, b->half); return rg_line(p, -1, 0.51f);
+    case 6: put(b, "(%s)", e); return x;
+    default: put(b, "(-(%s))", e); return rg_line(x, -1, 0);
+    }
+}
+
 /* Input of a combiner: alpha = the alpha portion (float), else vec3. */
-static void in_expr(Buf *b, uint8_t in, bool alpha, bool final)
+static Rg in_expr(Buf *b, uint8_t in, bool alpha, bool final)
 {
     char x[48];
     const char *r = reg(in & 0xF, final);
@@ -85,6 +142,10 @@ static void in_expr(Buf *b, uint8_t in, bool alpha, bool final)
         snprintf(x, sizeof(x), "%s.%c", r, a ? 'a' : 'b');
     } else {
         snprintf(x, sizeof(x), a ? "%s.aaa" : "%s.rgb", r);
+    }
+    if (b->lean) {
+        const unsigned n = !final && (in & 15) >= 14 ? 0 : in & 15;
+        return lean_in(b, (in >> 5) & 7, x, b->reg[n][a]);
     }
     switch ((in >> 5) & 7) {
     case 0: put(b, "max(%s, 0.0)", x); break;                    /* UNSIGNED_IDENTITY */
@@ -96,6 +157,29 @@ static void in_expr(Buf *b, uint8_t in, bool alpha, bool final)
     case 6: put(b, "(%s)", x); break;                            /* SIGNED_IDENTITY */
     default: put(b, "(-(%s))", x); break;                        /* SIGNED_NEGATE */
     }
+    return (Rg){ -1, 1 };
+}
+
+/* out_expr's range */
+static Rg out_range(uint32_t out, Rg x)
+{
+    static const float k_s[8] = { 1, 1, 2, 2, 4, 1, 0.5f, 1 };
+    const unsigned m = (out >> 15) & 7;
+    return rg_line(x, k_s[m], m == 1 ? -0.5f : m == 3 ? -1 : 0);
+}
+
+/* v = e kept to [-1, 1]; x: e's range, v's after */
+static void out_clamp(Buf *b, const char *v, const char *e, Rg *x)
+{
+    if (!b->lean || x->lo < -1) {
+        put(b, "    %s = clamp(%s, -1.0, 1.0);\n", v, e);
+    } else if (x->hi > 1) {             /* a saturation costs nothing on most GPUs */
+        put(b, x->lo < 0 ? "    %s = clamp(%s, -1.0, 1.0);\n" : "    %s = clamp(%s, 0.0, 1.0);\n", v, e);
+    } else {
+        put(b, "    %s = %s;\n", v, e);
+    }
+    x->lo = x->lo < -1 ? -1 : x->lo;
+    x->hi = x->hi > 1 ? 1 : x->hi;
 }
 
 /* A stage's result v through its output mapping (half: the bias's 0.5). */
@@ -132,32 +216,46 @@ static void stage(Buf *b, const HlePshKey *k, unsigned s)
     uint32_t ri = k->rgb_in[s], ro = k->rgb_out[s], ai = k->alpha_in[s], ao = k->alpha_out[s];
     unsigned c0 = (k->count & 0x1000) ? s : 0, c1 = 8 + ((k->count & 0x10000) ? s : 0);
     put(b, "  { /* combiner stage %u */\n"
-           "    vec4 C0 = col(pc.psc[%u]), C1 = col(pc.psc[%u]);\n", s, c0, c1);
+           "    %svec4 C0 = col(pc.psc[%u]), C1 = col(pc.psc[%u]);\n", s, b->lp, c0, c1);
+    const char *lp = b->lp;
+    Rg v3[4], v1[4];                    /* A..D's ranges, rgb and alpha */
     static const char k_v[4] = { 'A', 'B', 'C', 'D' };
     for (unsigned i = 0; i < 4; i++) {
-        put(b, "    vec3 %c = ", k_v[i]);
-        in_expr(b, (ri >> (24 - 8 * i)) & 0xFF, false, false);
-        put(b, ";\n    float %ca = ", k_v[i]);
-        in_expr(b, (ai >> (24 - 8 * i)) & 0xFF, true, false);
+        put(b, "    %svec3 %c = ", lp, k_v[i]);
+        v3[i] = in_expr(b, (ri >> (24 - 8 * i)) & 0xFF, false, false);
+        put(b, ";\n    %sfloat %ca = ", lp, k_v[i]);
+        v1[i] = in_expr(b, (ai >> (24 - 8 * i)) & 0xFF, true, false);
         put(b, ";\n");
     }
     /* MSB: bit 7 of the 8-bit value (D3D cnd: r0.a > 0.5); 1.0 * 0.5 is
      * 0xFF >> 1 = 0x7F, clear, and a bias's 0.5 is 0x80, set (b->half) */
     put(b, "    bool mx = %s;\n", (k->count & 0x100) ? "r0.a > 0.5"
                                                    : "(uint(r0.a * 255.0) & 1u) == 1u");
-    put(b, "    vec3 ab = %s, cd = %s;\n", (ro & 0x2000) ? "vec3(dot(A, B))" : "A * B",
+    put(b, "    %svec3 ab = %s, cd = %s;\n", lp, (ro & 0x2000) ? "vec3(dot(A, B))" : "A * B",
         (ro & 0x1000) ? "vec3(dot(C, D))" : "C * D");
-    put(b, "    vec3 ms = %s;\n", (ro & 0x4000) ? "mx ? cd : ab" : "ab + cd");
-    put(b, "    float aab = Aa * Ba, acd = Ca * Da, ams = %s;\n",
+    put(b, "    %svec3 ms = %s;\n", lp, (ro & 0x4000) ? "mx ? cd : ab" : "ab + cd");
+    put(b, "    %sfloat aab = Aa * Ba, acd = Ca * Da, ams = %s;\n", lp,
         (ao & 0x4000) ? "mx ? acd : aab" : "aab + acd");
     char e[64];
     static const char *const k_rv[3] = { "ab", "cd", "ms" };
     static const char *const k_av[3] = { "aab", "acd", "ams" };
+    Rg cr[3], ca[3];                    /* AB's, CD's and the sum's, rgb and alpha */
+    for (unsigned i = 0; i < 2; i++) {
+        cr[i] = rg_mul(v3[2 * i], v3[2 * i + 1]);
+        if (ro & (i ? 0x1000 : 0x2000)) {
+            cr[i] = rg_line(cr[i], 3, 0);
+        }
+        ca[i] = rg_mul(v1[2 * i], v1[2 * i + 1]);
+    }
+    cr[2] = ro & 0x4000 ? rg_join(cr[0], cr[1]) : rg_add(cr[0], cr[1]);
+    ca[2] = ao & 0x4000 ? rg_join(ca[0], ca[1]) : rg_add(ca[0], ca[1]);
     for (unsigned i = 0; i < 3; i++) {
+        cr[i] = out_range(ro, cr[i]);
+        ca[i] = out_range(ao, ca[i]);
         out_expr(e, sizeof(e), ro, k_rv[i], b->half);
-        put(b, "    %s = clamp(%s, -1.0, 1.0);\n", k_rv[i], e);
+        out_clamp(b, k_rv[i], e, &cr[i]);
         out_expr(e, sizeof(e), ao, k_av[i], b->half);
-        put(b, "    %s = clamp(%s, -1.0, 1.0);\n", k_av[i], e);
+        out_clamp(b, k_av[i], e, &ca[i]);
     }
     /* outputs: AB bits 4-7, CD bits 0-3, SUM bits 8-11 */
     static const unsigned k_shift[3] = { 4, 0, 8 };
@@ -165,33 +263,60 @@ static void stage(Buf *b, const HlePshKey *k, unsigned s)
         const char *d = dst(ro >> k_shift[i]);
         if (d) {
             put(b, "    %s.rgb = %s;\n", d, k_rv[i]);
+            b->reg[(ro >> k_shift[i]) & 15][0] = cr[i];
         }
     }
     for (unsigned i = 0; i < 3; i++) {
         const char *d = dst(ao >> k_shift[i]);
         if (d) {
             put(b, "    %s.a = %s;\n", d, k_av[i]);
+            b->reg[(ao >> k_shift[i]) & 15][1] = ca[i];
         }
     }
     if (ro & 0x80000) {                                 /* AB_BLUE_TO_ALPHA */
         const char *d = dst(ro >> 4);
         if (d) {
             put(b, "    %s.a = ab.b;\n", d);
+            b->reg[(ro >> 4) & 15][1] = cr[0];
         }
     }
     if (ro & 0x40000) {                                 /* CD_BLUE_TO_ALPHA */
         const char *d = dst(ro);
         if (d) {
             put(b, "    %s.a = cd.b;\n", d);
+            b->reg[ro & 15][1] = cr[1];
         }
     }
     put(b, "  }\n");
 }
 
-static void final_combiner(Buf *b, const HlePshKey *k)
+/* e in [0, 1] as the final combiner takes it: "", or a clamp around it */
+static Rg final_in(Buf *b, uint8_t in, bool alpha)
+{
+    if (!b->lean) {
+        put(b, "clamp(");
+        in_expr(b, in, alpha, true);
+        put(b, ", 0.0, 1.0)");
+        return (Rg){ 0, 1 };
+    }
+    const size_t at = b->len;
+    Rg x = in_expr(b, in, alpha, true);
+    if (b->overflow || (x.lo >= 0 && x.hi <= 1)) {
+        return x;
+    }
+    b->len = at;
+    put(b, "clamp(");
+    in_expr(b, in, alpha, true);
+    put(b, ", 0.0, 1.0)");
+    return (Rg){ x.lo < 0 ? 0 : x.lo > 1 ? 1 : x.lo, x.hi > 1 ? 1 : x.hi < 0 ? 0 : x.hi };
+}
+
+/* outc's range */
+static Rg final_combiner(Buf *b, const HlePshKey *k)
 {
     uint32_t abcd = k->final_abcd, efg = k->final_efg;
-    put(b, "  vec4 outc;\n");
+    const char *lp = b->lp;
+    put(b, "  %svec4 outc;\n", lp);
     if (!abcd && !efg) {
         /* No final combiner in the shader: the one D3D's fog setters push
          * (Otogi 0xfc362 / 0xfc3ce): A = fog.a, B = r0 or, with
@@ -199,29 +324,37 @@ static void final_combiner(Buf *b, const HlePshKey *k)
          * fog, D = B (fogf is 1 then) */
         put(b, "  outc = vec4(mix(fogr.rgb, clamp(%s, 0.0, 1.0), fogf), clamp(r0.a, 0.0, 1.0));\n",
             k->specular ? "v1.rgb + r0.rgb" : "r0.rgb");
-        return;
+        return (Rg){ 0, 1 };
     }
-    put(b, "  {\n    vec4 C0 = col(pc.psc[16]), C1 = col(pc.psc[17]);\n");
-    put(b, "    vec3 E = clamp(");
-    in_expr(b, (efg >> 24) & 0xFF, false, false);
-    put(b, ", 0.0, 1.0);\n    vec3 F = clamp(");
-    in_expr(b, (efg >> 16) & 0xFF, false, false);
-    put(b, ", 0.0, 1.0);\n    vec4 efp = vec4(E * F, 0.0);\n");
-    put(b, "    vec4 v1r0 = vec4(%s + %s, 0.0);\n",
+    put(b, "  {\n    %svec4 C0 = col(pc.psc[16]), C1 = col(pc.psc[17]);\n", lp);
+    put(b, "    %svec3 E = ", lp);
+    Rg e = final_in(b, (efg >> 24) & 0xFF, false);
+    put(b, ";\n    %svec3 F = ", lp);
+    Rg f = final_in(b, (efg >> 16) & 0xFF, false);
+    put(b, ";\n    %svec4 efp = vec4(E * F, 0.0);\n", lp);
+    put(b, "    %svec4 v1r0 = vec4(%s + %s, 0.0);\n", lp,
         (efg & 0x40) ? "(1.0 - v1.rgb)" : "v1.rgb", (efg & 0x20) ? "(1.0 - r0.rgb)" : "r0.rgb");
+    b->reg[15][0] = rg_mul(e, f);
+    b->reg[15][1] = b->reg[14][1] = (Rg){ 0, 0 };
+    Rg sum = rg_add((efg & 0x40) ? rg_line(b->reg[5][0], -1, 1) : b->reg[5][0],
+                    (efg & 0x20) ? rg_line(b->reg[12][0], -1, 1) : b->reg[12][0]);
     if (efg & 0x80) {
         put(b, "    v1r0 = clamp(v1r0, 0.0, 1.0);\n");
+        sum = (Rg){ 0, 1 };
     }
+    b->reg[14][0] = sum;
     static const char k_v[4] = { 'A', 'B', 'C', 'D' };
+    Rg v[4];
     for (unsigned i = 0; i < 4; i++) {
-        put(b, "    vec3 %c = clamp(", k_v[i]);
-        in_expr(b, (abcd >> (24 - 8 * i)) & 0xFF, false, true);
-        put(b, ", 0.0, 1.0);\n");
+        put(b, "    %svec3 %c = ", lp, k_v[i]);
+        v[i] = final_in(b, (abcd >> (24 - 8 * i)) & 0xFF, false);
+        put(b, ";\n");
     }
-    put(b, "    float G = clamp(");
-    in_expr(b, (efg >> 8) & 0xFF, true, true);
-    put(b, ", 0.0, 1.0);\n"
+    put(b, "    %sfloat G = ", lp);
+    final_in(b, (efg >> 8) & 0xFF, true);
+    put(b, ";\n"
            "    outc = vec4(A * B + (1.0 - A) * C + D, G);\n  }\n");
+    return rg_add(rg_join(v[1], v[2]), v[3]);
 }
 
 static const char *k_cmp[8] = {
@@ -242,6 +375,19 @@ static void shadow_sample(Buf *b, const HlePshKey *k, unsigned s, bool project3d
         return;
     }
     const char *r = project3d ? "clamp(pq.z, 0.0, m)" : "0.0";
+    if (k->lean) {
+        /* the same comparison and weighting by the sampler, which carries
+         * the function (hle_psh_shadow_op): four reads, compares and three
+         * mixes written out were a third of OutRun 2's usual pixel shader */
+        put(b, "  vec4 t%u;\n  { vec3 pq = nvproj(vTex%u);\n    vec2 uv = pq.xy;\n", s, s);
+        if ((k->lin >> s) & 1) {
+            put(b, "    uv /= vec2(textureSize(sampler2D(uTex2D[%u], uSmp[0]), 0));\n", s);
+        }
+        put(b, "    const float m = %s;\n"
+               "    t%u = vec4(texture(sampler2DShadow(uTex2D[%u], uSmpS[%u]), vec3(uv, %s / m))); }\n",
+            k_max[fmt], s, s, s + 1, r);
+        return;
+    }
     put(b, "  vec4 t%u;\n  { uint ti = pc.tex[%u] & 0xFFFFu, si = pc.tex[%u] >> 16;\n"
            "    vec3 pq = nvproj(vTex%u);\n"
            "    vec2 uv = pq.xy;\n"
@@ -262,6 +408,96 @@ static void shadow_sample(Buf *b, const HlePshKey *k, unsigned s, bool project3d
     put(b, "  }\n");
 }
 
+unsigned hle_psh_shadow_op(unsigned func)
+{
+    /* the stored depth FUNC r here, r OP the stored depth in Vulkan */
+    static const uint8_t k_op[8] = { 0, 4, 2, 6, 1, 5, 3, 7 };
+    return k_op[func & 7];
+}
+
+/* The lean program's last step over its text: what the key settles is put
+ * in. The stages' places (g_hle_glsl_fixed: stage s's image s, sampler
+ * 1 + s), so a texture read is one instruction with the coordinates taken
+ * straight from the vertices'; which stages take texel coordinates; a q of
+ * 1, which saves a division; and the texture registers' precision. */
+static size_t lean_text(char *src, size_t cap, const HlePshKey *k, const char *lp)
+{
+    const size_t n = strlen(src);
+    size_t o = 0;
+    char *out = malloc(cap);
+    if (!out) {
+        return 0;
+    }
+    for (size_t i = 0; i < n;) {
+        const char *p = src + i;
+        char rep[48];
+        size_t used = 0;
+        unsigned a;
+        int len = 0;
+        if (!strncmp(p, "pc.tex[", 7) && p[7] && p[8] == ']') {
+            const char c = p[7], *u = c == 's' ? "" : "u";
+            if (!strncmp(p + 9, " & 0xFFFFu", 10)) {
+                len = snprintf(rep, sizeof(rep), "%c%s", c, u);
+                used = 19;
+            } else if (!strncmp(p + 9, " >> 16", 6)) {
+                len = snprintf(rep, sizeof(rep), "1u + %c%s", c, u);
+                used = 15;
+            }
+        } else if (!strncmp(p, "pc.flags & (", 12)) {
+            len = snprintf(rep, sizeof(rep), "%uu & (", k->lin);
+            used = 12;
+        } else if (!strncmp(p, "nvproj(vTex", 11) && (a = (unsigned)(p[11] - '0')) < 4 && p[12] == ')' &&
+                   ((k->tw1 >> a) & 1)) {
+            len = snprintf(rep, sizeof(rep), "vTex%u.xyz", a);
+            used = 13;
+        } else if (*lp && !strncmp(p, "  vec4 t", 8) && p[8] >= '0' && p[8] <= '3') {
+            len = snprintf(rep, sizeof(rep), "  %svec4 t", lp);
+            used = 8;
+        }
+        if (!used) {
+            rep[0] = *p;
+            len = 1;
+            used = 1;
+        }
+        if (o + (size_t)len >= cap) {
+            free(out);
+            return 0;
+        }
+        memcpy(out + o, rep, (size_t)len);
+        o += (size_t)len;
+        i += used;
+    }
+    out[o] = 0;
+    memcpy(src, out, o + 1);
+    free(out);
+    return o;
+}
+
+/* The lean program's precision. The combiners are 9-bit fixed point: 16-bit
+ * floats hold every value they can have, and their products to a tenth of an
+ * 8-bit step. Not where a stage picks by r0.a's lowest bit (MUX on the LSB). */
+static const char *lean_precision(const HlePshKey *k)
+{
+    for (unsigned s = 0; s < (k->count & 0xFF) && s < 8; s++) {
+        if (((k->rgb_out[s] | k->alpha_out[s]) & 0x4000) && !(k->count & 0x100)) {
+            return "";
+        }
+    }
+    return "mediump ";
+}
+
+/* Whether a stage's texel is another's coordinates (16-bit data in it) */
+static bool texel_coords(const HlePshKey *k)
+{
+    for (unsigned s = 1; s < 4; s++) {
+        const unsigned m = (k->tex_modes >> (5 * s)) & 0x1F;
+        if (m >= HLE_PST_BUMPENVMAP && m <= HLE_PST_DOT_RFLCT_SPEC_CONST) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* D3DTSS_ALPHAKILL: a fetched texel with alpha 0 discards the fragment. A
  * shadow-buffer stage's result is its alpha too: projected shadow receivers
  * (PGR2's car shadow) draw only where the compare passed. */
@@ -275,7 +511,13 @@ static void alpha_kill(Buf *b, const HlePshKey *k, unsigned s, unsigned m)
 
 size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsupported)
 {
-    Buf b = { buf, cap, 0, false, "0.5" };
+    Buf b = { .p = buf, .cap = cap, .half = "0.5", .lean = k->lean,
+              .lp = k->lean ? lean_precision(k) : "" };
+    for (unsigned r = 0; r < 16; r++) { /* 0, 6, 7 and r1: zero; r0.a is t0's */
+        const bool unit = r && r != 6 && r != 7 && r != 13;
+        b.reg[r][0].hi = unit && r != 12;
+        b.reg[r][1].hi = unit;
+    }
     const char *interp = k->flat ? "flat " : "";
     /* The combiners compute in signed fixed point, 1.0 = 0xFF: the bias
      * mappings' 0.5 is 0x80, its MSB set, while a halving of 1.0 is 0x7F,
@@ -323,8 +565,8 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             "layout(location = 6) in float vFog;\n"
             "%s%s%s"
             "layout(location = 0) out vec4 oColor;\n"
-            "vec4 col(uint c) { return unpackUnorm4x8(c).zyxw; }\n"
-            HLE_NVPROJ_GLSL
+            "%svec4 col(uint c) { return unpackUnorm4x8(c).zyxw; }\n"
+            "%s"
             "%s"
             /* Xbox linear (non-swizzled) textures use texel coordinates */
             "vec4 samp(uint s, vec2 uv) {\n"
@@ -361,12 +603,16 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
             "  return mix(v, v - 256.0, greaterThanEqual(v, vec2(128.0))) / 127.0;\n"
             "}\n"
             "void main() {\n"
-            "  vec4 v0 = vDiffuse, v1 = vSpecular;\n"
+            "  %svec4 v0 = vDiffuse, v1 = vSpecular;\n"
             "  vec4 vTex3 = %s;\n", interp, interp, k->wbuf ? HLE_WBUF_IN_GLSL : "",
         (k->fbfetch & ~HLE_FB_ZEQ) || k->sblend ?
             "layout(input_attachment_index = 0, set = 2, binding = 0) "
             "uniform subpassInput uFb;\n" : "",
-        k->fbfetch & HLE_FB_ZEQ ? HLE_ZEQ_DECL_GLSL : "",
+        k->fbfetch & HLE_FB_ZEQ ? HLE_ZEQ_DECL_GLSL : k->lean && (k->shadow & 15) ?
+            "layout(set = 0, binding = 1) uniform samplerShadow uSmpS[5];\n" : "", b.lp,
+        /* (without the last clamp: it only shortens what no texture holds) */
+        k->lean ? "vec3 nvproj(vec4 t) { return t.xyz * (abs(t.w) > 1.0e-30 ? 1.0 / t.w : 3.0e38); }\n" :
+                  HLE_NVPROJ_GLSL,
         /* a linear texture kept to its own size (ff.h HLE_NVRECT_GLSL): the stage fog.w names */
         k->vol & HLE_PSH_RECT ? HLE_NVRECT_GLSL : "",
         k->vol & HLE_PSH_RECT ?
@@ -378,7 +624,7 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
          * stage maps so: other shaders' text, and their cached SPIR-V, stay) */
         hilo1 ? "  if (m == 4u) { uvec4 i = uvec4(c * 255.0 + 0.5);\n"
                 "    return vec3(float(i.a << 8 | i.r), float(i.g << 8 | i.b), 65535.0) / 65535.0; }\n" : "",
-        k->point_sprite ? "vec4(gl_PointCoord, 1.0, 1.0)" : "vTex3i");
+        b.lp, k->point_sprite ? "vec4(gl_PointCoord, 1.0, 1.0)" : "vTex3i");
     if (k->wbuf) {
         put(&b, HLE_WBUF_CALC_GLSL);
     }
@@ -403,8 +649,8 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
     if (k->fog >= 2) {
         put(&b, "  fogf = isnan(fogf) ? 1.0 : clamp(fogf, 0.0, 1.0);\n");
     }
-    put(&b, "  vec4 fogr = vec4(col(pc.fog_color).rgb, fogf);\n"
-            "  float dot1 = 0.0, dot2 = 0.0, dot3 = 0.0;\n%s",
+    put(&b, "  %svec4 fogr = vec4(col(pc.fog_color).rgb, fogf);\n"
+            "  float dot1 = 0.0, dot2 = 0.0, dot3 = 0.0;\n%s", b.lp,
         k->debug == 17 ? "  vec4 shdbg = vec4(0.0, 0.0, 0.0, 1.0);\n" : "");
     for (unsigned s = 0; s < 4; s++) {
         unsigned m = (k->tex_modes >> (5 * s)) & 0x1F;
@@ -555,16 +801,18 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
         }
         alpha_kill(&b, k, s, m);
     }
-    put(&b, "  vec4 r0 = vec4(0.0, 0.0, 0.0, t0.a), r1 = vec4(0.0);\n"
-            "  vec4 t0s = t0, t3s = t3;\n");      /* as sampled (debug views 15, 16) */
+    put(&b, "  %svec4 r0 = vec4(0.0, 0.0, 0.0, t0.a), r1 = vec4(0.0);\n"
+            "  vec4 t0s = t0, t3s = t3;\n", b.lp);      /* as sampled (debug views 15, 16) */
     unsigned n = k->count & 0xFF;
     for (unsigned s = 0; s < n && s < 8; s++) {
         stage(&b, k, s);
     }
-    final_combiner(&b, k);
-    put(&b, "  outc = clamp(outc, 0.0, 1.0);\n");
+    const Rg last = final_combiner(&b, k);
+    if (!k->lean || last.hi > 1) {
+        put(&b, "  outc = clamp(outc, 0.0, 1.0);\n");
+    }
     if (k->alpha_test && k->alpha_func < 8) {
-        put(&b, "  { float a = outc.a, r = pc.alpha_ref; if (!(%s)) discard; }\n",
+        put(&b, "  { %sfloat a = outc.a, r = pc.alpha_ref; if (!(%s)) discard; }\n", b.lp,
             k_cmp[k->alpha_func]);
     }
     if (k->fbfetch & HLE_FB_ZEQ) {
@@ -602,6 +850,9 @@ size_t hle_psh_glsl(const HlePshKey *k, char *buf, size_t cap, unsigned *unsuppo
     put(&b, "%s}\n", k->wbuf ? HLE_WBUF_STORE_GLSL : "");
     if (unsupported) {
         *unsupported = unsup;
+    }
+    if (k->lean && !b.overflow) {
+        return lean_text(buf, cap, k, texel_coords(k) ? "" : b.lp);
     }
     return b.overflow ? 0 : b.len;
 }

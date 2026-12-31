@@ -225,6 +225,8 @@ static const HleQuirk k_quirks[] = {
      * ahead as well */
     { HLE_QUIRK_HOLD_BUSY, "hold_busy", panvk_bifrost },
     { HLE_QUIRK_PASS_LOOK, "pass_look", panvk_bifrost },
+    { HLE_QUIRK_LEAN_PS, "lean_ps", panvk_bifrost },
+    { HLE_QUIRK_INDEX_HINT, "index_hint", panvk_bifrost },
 };
 
 static uint32_t g_defaults;

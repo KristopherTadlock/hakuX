@@ -313,6 +313,8 @@ typedef struct HleCmdDraw {
                                    far w (W-buffering stores w / wfar); 0 = keep z */
     float diffuse_amin;         /* the vertices' lowest diffuse alpha, 0..1, for the
                                    alpha test's proof (shader/alpha.h); 0 = not known */
+    uint32_t tw1;               /* stages (bits 0-3) whose texture coordinates' q is 1 in
+                                   every vertex, as far as known (HLE_QUIRK_LEAN_PS) */
 } HleCmdDraw;
 
 #define HLE_DRAW_GUEST_FVF (1u << 31)

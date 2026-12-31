@@ -121,6 +121,19 @@ enum {
      * only tests is not written back, and a clear followed by a change of
      * target waits for the target's return instead of making a pass. */
     HLE_QUIRK_PASS_LOOK = 1u << 18,
+    /* A pixel shader that leaves out what its key settles (shader/psh.h
+     * HlePshKey.lean): divisions by a q of 1, texture sizes nothing needs,
+     * clamps of values already in range; shadow buffers are compared by the
+     * sampler, and the combiners compute in 16-bit floats where the driver
+     * takes the hint. For small GPUs: Mali-G52's one core did ten
+     * arithmetic instructions for each pixel's texture read. */
+    HLE_QUIRK_LEAN_PS = 1u << 19,
+    /* The driver must know a draw's lowest and highest index, and reads all
+     * its indices for them, from memory the CPU doesn't cache: a tenth of
+     * the drawing thread in OutRun 2. The decoder knows them, and leaves
+     * them in the 8 bytes before the indices (pb/pbdraw.c idx_hint) for a
+     * PanVK that is told to look there (PANVK_DEBUG=index_hint). */
+    HLE_QUIRK_INDEX_HINT = 1u << 20,
 };
 
 extern uint32_t g_hle_quirks;

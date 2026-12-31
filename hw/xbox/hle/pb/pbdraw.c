@@ -1870,6 +1870,14 @@ static uint64_t fnv64(const void *p, size_t n)
     return h;
 }
 
+/* What a program's outputs come from (shader/alpha.h) */
+typedef struct VshInfo {
+    uint64_t h;                         /* the program looked into, 0 = none */
+    HleD0a d0a;                         /* its diffuse alpha (HLE_QUIRK_ALPHA_PROOF) */
+    HleD0aMath math;                    /* the arithmetic for it (HLE_D0A_MATH) */
+    HleD0a texq[4];                     /* its coordinates' q (HLE_QUIRK_LEAN_PS) */
+} VshInfo;
+
 /* The last slots hashed, per source (a program, the fixed-function key):
  * a draw's program is the same as the last one's almost always, and a
  * memcmp of its slots is cheaper than hashing them (Crimson Sea hashed
@@ -1879,8 +1887,7 @@ typedef struct VshHash {
     bool ok;
     uint64_t h;
     uint32_t pgen, start;               /* a program's: the memory and start it was read at */
-    HleD0a d0a;                         /* where its diffuse alpha comes from (HLE_QUIRK_ALPHA_PROOF) */
-    HleD0aMath math;                    /* its arithmetic (HLE_D0A_MATH) */
+    VshInfo in;
     uint8_t slots[16 * HLE_VSH_MAX_SLOTS];
 } VshHash;
 static VshHash g_vh_prog, g_vh_ff;
@@ -1923,6 +1930,23 @@ static uint64_t vsh_put(uint64_t h, const void *slots, uint32_t n)
     return h;
 }
 
+/* Program h's info. Kept by hash: a title goes back and forth between its
+ * programs many times a frame, and following one through isn't cheap. */
+static void vsh_info(uint64_t h, const void *slots, uint32_t n, VshInfo *out)
+{
+    static VshInfo seen[256];
+    if (!hle_quirk(HLE_QUIRK_ALPHA_PROOF | HLE_QUIRK_LEAN_PS)) {
+        return;                         /* nothing asks */
+    }
+    VshInfo *i = &seen[(h ^ h >> 32) & 255];
+    if (i->h != h || !h) {
+        i->h = h;
+        i->d0a = hle_vsh_d0a(slots, n, &i->math);
+        hle_vsh_texq(slots, n, i->texq);
+    }
+    *out = *i;
+}
+
 /* n program slots (a program, or a fixed-function key) to the back end,
  * once: their hash (vc: the source's last, reused when the slots match). */
 static uint64_t send_vsh(const void *slots, uint32_t n, VshHash *vc)
@@ -1938,8 +1962,7 @@ static uint64_t send_vsh(const void *slots, uint32_t n, VshHash *vc)
             vc->h = h;
             memcpy(vc->slots, slots, 16 * n);
         }
-        vc->d0a = hle_quirk(HLE_QUIRK_ALPHA_PROOF) ? hle_vsh_d0a(slots, n, &vc->math)
-                                                    : (HleD0a){ HLE_D0A_UNKNOWN, 0, 0, false };
+        vsh_info(h, slots, n, &vc->in);
     }
     return vsh_put(h, slots, n);
 }
@@ -3236,7 +3259,7 @@ static float diffuse_amin(const HleCmdDraw *d, bool ff)
         return 0.0f;
     }
     const VshHash *vc = ff ? &g_vh_ff : &g_vh_prog;
-    const HleD0a s = vc->d0a;
+    const HleD0a s = vc->in.d0a;
     float lo = 0.0f, hi;
     if (s.kind == HLE_D0A_ONE) {
         lo = 1.0f;
@@ -3249,14 +3272,35 @@ static float diffuse_amin(const HleCmdDraw *d, bool ff)
     } else if (s.kind == HLE_D0A_INPUT) {
         lo = input_range(d, s.reg, s.comp, &lo, &hi) ? lo : 0.0f;
     } else if (s.kind == HLE_D0A_MATH) {
-        const HleD0a in = vc->math.in;
+        const HleD0a in = vc->in.math.in;
         if (in.kind != HLE_D0A_INPUT || !input_range(d, in.reg, in.comp, &lo, &hi)) {
             lo = -INFINITY;
             hi = INFINITY;
         }
-        lo = hle_d0a_math_min(&vc->math, g_pd.consts, lo, hi);
+        lo = hle_d0a_math_min(&vc->in.math, g_pd.consts, lo, hi);
     }
     return lo > 0.0f ? MIN(lo, 1.0f) : 0.0f;
+}
+
+/* The stages whose coordinates reach the pixels with a q of 1: not written by
+ * the program, or an attribute's that has none (or its current value, 1). */
+static uint32_t texq_one(const HleCmdDraw *d, bool ff)
+{
+    uint32_t one = 0;
+    if (!hle_quirk(HLE_QUIRK_LEAN_PS)) {
+        return 0;
+    }
+    for (unsigned s = 0; s < 4; s++) {
+        const HleD0a q = (ff ? &g_vh_ff : &g_vh_prog)->in.texq[s];
+        bool is = q.kind == HLE_D0A_ONE;
+        if (q.kind == HLE_D0A_INPUT) {
+            const uint32_t x = d->attr[q.reg], size = (x >> 4) & 0xF;
+            is = !d->nbind || !size ? g_pd.cur[q.reg][q.comp] == 1.0f
+                                    : (x & 0xF) != 6 && q.comp == 3 && size < 4;
+        }
+        one |= (uint32_t)is << s;
+    }
+    return one;
 }
 
 /* The rest of a draw whose vertices and indices d holds: the stages'
@@ -3317,6 +3361,7 @@ static void emit(HleCmdDraw *d)
     uint32_t zf = (R(NV097_SET_SURFACE_FORMAT) >> 4) & 0xF;
     d->vsh = ff ? ff_program() : program();
     d->diffuse_amin = diffuse_amin(d, ff);
+    d->tw1 = texq_one(d, ff);
     memset(&g_vtx, 0, sizeof(g_vtx));
     d->consts_off = c_off;
     /* the integer formats' 2^-n, the shaders adding the rest (HLE_ZNORM_GLSL);
@@ -3347,16 +3392,33 @@ static void emit(HleCmdDraw *d)
     }
 }
 
+/* HLE_QUIRK_INDEX_HINT: before a draw's 16-bit indices, their number with a
+ * mark, and the lowest and highest (0 to max here). Every such draw has it: a
+ * driver looking for it must not find an old one in reused memory. */
+#define IDX_HINT_BYTES 8
+#define IDX_HINT_MARK  0x58444E49u
+
+static uint32_t idx_hint(uint8_t **ib, uint32_t off, uint32_t cnt, uint32_t max)
+{
+    if (hle_quirk(HLE_QUIRK_INDEX_HINT)) {
+        const uint32_t h[2] = { IDX_HINT_MARK ^ cnt, max << 16 };
+        memcpy(*ib, h, sizeof(h));
+    }
+    *ib += IDX_HINT_BYTES;
+    return off + IDX_HINT_BYTES;
+}
+
 /* Indices 0 .. n - 1 converted for the primitive into the arena (d's
  * count and index buffer); false without room. */
 static bool sequential(HleCmdDraw *d, uint32_t n)
 {
     uint32_t cnt = hle_draw_prim_count(g_pd.prim, n);
     uint8_t *ib;
-    uint32_t ib_off = cnt ? arena_idx(2 * cnt + 4, &ib) : HLE_ARENA_FULL;
+    uint32_t ib_off = cnt ? arena_idx(2 * cnt + 4 + IDX_HINT_BYTES, &ib) : HLE_ARENA_FULL;
     if (ib_off == HLE_ARENA_FULL) {
         return false;
     }
+    ib_off = idx_hint(&ib, ib_off, cnt, n - 1);
     hle_draw_prim_indices(g_pd.prim, NULL, n, 0, (uint16_t *)ib);
     d->prim = hle_draw_prim_topology(g_pd.prim);
     d->count = cnt;
@@ -3717,11 +3779,12 @@ static void draw_arrays(void)
     /* indices, rebased (and quads and line loops converted) */
     uint32_t cnt = hle_draw_prim_count(pt, n);
     uint8_t *ib;
-    uint32_t ib_off = cnt ? arena_idx(2 * cnt + 4, &ib) : HLE_ARENA_FULL;
+    uint32_t ib_off = cnt ? arena_idx(2 * cnt + 4 + IDX_HINT_BYTES, &ib) : HLE_ARENA_FULL;
     if (ib_off == HLE_ARENA_FULL) {
         skip(SK_DRAW_ARRAYS_ARENA2);
         return;
     }
+    ib_off = idx_hint(&ib, ib_off, cnt, hi - lo);
     if (pt == NV2A_PRIM_QUADS || pt == NV2A_PRIM_LINE_LOOP) {
         for (uint32_t i = 0; i < n; i++) {
             g_pd.idx16[i] = (uint16_t)(g_pd.idx[i] - lo);
@@ -3882,6 +3945,26 @@ void hle_pbd_run(uint32_t m, bool noninc, const uint32_t *w, uint32_t n)
             g_pd.ninl += k;
         }
         return;
+    }
+    if (!noninc && m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 0x80) {
+        /* programs and constants, up to 32 words at once: as hle_pbd_method
+         * stores them (a word past the memory's end only moves the slot) */
+        const bool prog = m < NV097_SET_TRANSFORM_PROGRAM + 0x80;
+        const uint32_t end = prog ? NV097_SET_TRANSFORM_PROGRAM + 0x80 : NV097_SET_TRANSFORM_CONSTANT + 0x80;
+        const uint32_t k = MIN(n, (end - m) / 4), comp = (m >> 2) & 3;
+        const uint32_t slots = prog ? HLE_VSH_MAX_SLOTS : HLE_VSH_CONSTANTS;
+        uint32_t *load = prog ? &g_pd.pload : &g_pd.cload;
+        if (*load < slots) {
+            uint32_t *d = (prog ? g_pd.pmem[0] : g_pd.consts[0]) + *load * 4 + comp;
+            memcpy(d, w, 4 * MIN(k, (slots - *load) * 4 - comp));
+            g_pd.pgen += prog;
+            g_pd.cgen += !prog;
+        }
+        *load += (comp + k) / 4;
+        memcpy(&g_pd.r[m >> 2], w, 4 * k);
+        m += 4 * k;
+        w += k;
+        n -= k;
     }
     for (uint32_t i = 0; i < n; i++) {
         hle_pbd_method(noninc ? m : m + 4 * i, w[i]);

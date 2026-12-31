@@ -1634,8 +1634,10 @@ static VkSamplerAddressMode addr_mode(uint32_t a)
 }
 
 /* sampler_index's lod_down: how many levels finer the stage must sample (the
- * source surface's resolution scale over the target's, as log2 in 1/16ths). */
-static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down)
+ * source surface's resolution scale over the target's, as log2 in 1/16ths).
+ * cmp: 0, or a shadow buffer's compare op (hle_psh_shadow_op; VkCompareOp):
+ * always bilinear, as the NV2A weights its four results. */
+static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down, uint32_t cmp)
 {
     uint32_t base = MIN(tss[TSS_MAXMIPLEVEL], 15u);
     uint64_t key = (uint64_t)(tss[TSS_ADDRESSU] & 7) | (uint64_t)(tss[TSS_ADDRESSV] & 7) << 3 |
@@ -1643,7 +1645,7 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down)
                    (uint64_t)(tss[TSS_MINFILTER] & 7) << 9 |
                    (uint64_t)(tss[TSS_MIPFILTER] & 7) << 12 |
                    (uint64_t)(tss[TSS_ADDRESSW] & 7) << 15 | (uint64_t)base << 18 |
-                   (uint64_t)tss[TSS_BORDERCOLOR] << 32;
+                   (uint64_t)(cmp & 7) << 22 | (uint64_t)tss[TSS_BORDERCOLOR] << 32;
     uint64_t key2 = tss[TSS_MIPMAPLODBIAS] | (uint64_t)lod_down << 32;
     /* one per stage a draw: the index last found for the key's hash, before the scan */
     static uint16_t hot[64];
@@ -1667,8 +1669,8 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down)
         .customBorderColor.float32 = { ((bc >> 16) & 0xFF) / 255.0f, ((bc >> 8) & 0xFF) / 255.0f,
                                        (bc & 0xFF) / 255.0f, (bc >> 24) / 255.0f },
         .format = VK_FORMAT_UNDEFINED };
-    bool lin_mag = (tss[TSS_MAGFILTER] & 7) >= 2, lin_min = (tss[TSS_MINFILTER] & 7) >= 2;
-    uint32_t mip = tss[TSS_MIPFILTER] & 7;
+    bool lin_mag = cmp || (tss[TSS_MAGFILTER] & 7) >= 2, lin_min = cmp || (tss[TSS_MINFILTER] & 7) >= 2;
+    uint32_t mip = cmp ? 0 : tss[TSS_MIPFILTER] & 7;
     /* MAXMIPLEVEL is the most detailed level used (the base level: mip
      * chains are built by sampling level n-1 into level n with mipmapping
      * off); the LOD bias is a float. */
@@ -1698,6 +1700,7 @@ static uint32_t sampler_index(const uint32_t *tss, uint32_t lod_down)
         .addressModeV = addr_mode(tss[TSS_ADDRESSV]),
         .addressModeW = addr_mode(tss[TSS_ADDRESSW]),
         .mipLodBias = bias, .minLod = (float)base,
+        .compareEnable = cmp != 0, .compareOp = (VkCompareOp)cmp,
         .maxLod = mip ? VK_LOD_CLAMP_NONE : base + 0.25f,
         .borderColor = border };
     VkSampler s;
@@ -3048,6 +3051,29 @@ void hle_draw_psframe_poll(uint64_t swap)
     }
 }
 
+/* hle_psh_alpha_min, remembered: a frame's draws share a few dozen shaders and
+ * constants, and working it out again took 4% of the drawing thread. */
+static float alpha_min(const HlePshKey *pk, const HleAlphaIn *in, const uint32_t psc[18])
+{
+    static struct { bool ok; HlePshKey pk; HleAlphaIn in; uint32_t psc[18]; float r; } m[256];
+    uint32_t w[5];
+    memcpy(w, in, sizeof(w));
+    HLE_BUILD_BUG_ON(sizeof(*in) != sizeof(w));
+    uint32_t h = pk->rgb_in[0] ^ pk->tex_modes ^ psc[0] ^ psc[8] * 3;
+    h = (h ^ pk->alpha_in[0]) * 0x9E3779B1u ^ pk->alpha_in[1] ^ pk->alpha_out[0] ^ pk->count;
+    h = (h ^ w[0] ^ w[1] * 3) * 0x9E3779B1u ^ w[4];
+    h = (h * 0x9E3779B1u) >> 24;
+    if (!m[h].ok || memcmp(&m[h].in, in, sizeof(*in)) || memcmp(m[h].psc, psc, sizeof(m[h].psc)) ||
+        memcmp(&m[h].pk, pk, sizeof(*pk))) {
+        m[h].ok = true;
+        m[h].pk = *pk;
+        m[h].in = *in;
+        memcpy(m[h].psc, psc, sizeof(m[h].psc));
+        m[h].r = hle_psh_alpha_min(pk, in, psc);
+    }
+    return m[h].r;
+}
+
 /* HAKUX_HLE_PROF: the draws that keep a discard after the alpha proof, by what
  * was known of their alpha (every 20000 draws that had one) */
 static void proof_note(const HlePshKey *pk, const HleAlphaIn *in, const HleCmdState *s, float amin)
@@ -3562,7 +3588,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         fs->texture = c->tex[st] != 0;
         fs->unset = c->tex_unset >> st & 1;
         fs->alpha_kill = fs->texture && t[TSS_ALPHAKILL] != 0;
-        pc.tex[ki] = slot | sampler_index(t, stage_lod_down(c, st, rt_id)) << 16;
+        pc.tex[ki] = slot | sampler_index(t, stage_lod_down(c, st, rt_id), 0) << 16;
         k.vs.texcoord[ki] = t[TSS_TEXCOORDINDEX] & 7;
         k.ps.nstages = ki + 1;
         k.vs.ntex = ki + 1;
@@ -3575,7 +3601,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         pc.flags = 0;
         for (unsigned st = 0; st < HLE_FF_STAGES; st++) {
             pc.tex[st] = stage_slot(c, st, rt_id, &pc.flags) |
-                         sampler_index(s->tss[st], stage_lod_down(c, st, rt_id)) << 16;
+                         sampler_index(s->tss[st], stage_lod_down(c, st, rt_id), 0) << 16;
             k.vs.texcoord[st] = s->tss[st][TSS_TEXCOORDINDEX] & 7;
         }
         k.vs.ntex = HLE_FF_STAGES;
@@ -3676,6 +3702,24 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         if (pbtint && c->dbg) {
             k.pk.debug = 18;
         }
+        /* the lean program: not with a scaled surface's coordinates (bits 8-11) */
+        if (hle_quirk(HLE_QUIRK_LEAN_PS) && g_hle_glsl_fixed && !k.pk.debug && !(pc.flags & 0xF00u)) {
+            const unsigned sf = (k.pk.shadow >> 4) & 7;
+            k.pk.lean = 1;
+            for (unsigned st = 0; st < 4; st++) {
+                const unsigned m = (k.pk.tex_modes >> (5 * st)) & 0x1F;
+                if (m == HLE_PST_NONE || m == HLE_PST_PASSTHRU || m == HLE_PST_CLIPPLANE ||
+                    m == HLE_PST_DOTPRODUCT || m == HLE_PST_CUBEMAP || ((k.pk.fbfetch >> st) & 1)) {
+                    continue;           /* no 2D coordinates: the key stays one */
+                }
+                k.pk.lin |= pc.flags & 1u << st;
+                k.pk.tw1 |= c->tw1 & 1u << st;
+                if (((k.pk.shadow >> st) & 1) && sf && sf != 7) {
+                    pc.tex[st] = (pc.tex[st] & 0xFFFFu) |
+                                 sampler_index(s->tss[st], 0, hle_psh_shadow_op(sf)) << 16;
+                }
+            }
+        }
         for (unsigned i = 0; i < 8; i++) {
             pc.psc[i] = s->rs[HLE_PS_C0 + i];
             pc.psc[8 + i] = s->rs[HLE_PS_C1 + i];
@@ -3690,14 +3734,14 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
                                     s->tss[st][TSS_ADDRESSW] == 4;
                 in_a.tex[st] = t && !border ? t->amin / 255.0f : 0.0f;
             }
+            const float amin = k.pk.alpha_test ? alpha_min(&k.pk, &in_a, pc.psc) : 0.0f;
             if (k.pk.alpha_test &&
-                hle_alpha_always(k.pk.alpha_func, (s->rs[RS_ALPHAREF] & 0xFF) / 255.0f,
-                                 hle_psh_alpha_min(&k.pk, &in_a, pc.psc))) {
+                hle_alpha_always(k.pk.alpha_func, (s->rs[RS_ALPHAREF] & 0xFF) / 255.0f, amin)) {
                 k.pk.alpha_test = 0;
             }
             k.pk.alpha_kill = hle_psh_kills(&k.pk, &in_a);
             if (g_hle_prof_on) {
-                proof_note(&k.pk, &in_a, s, hle_psh_alpha_min(&k.pk, &in_a, pc.psc));
+                proof_note(&k.pk, &in_a, s, amin);
             }
         }
         for (unsigned st = 1; st < 4; st++) {   /* each bump stage's matrix */
