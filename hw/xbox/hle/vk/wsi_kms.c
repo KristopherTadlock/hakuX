@@ -401,6 +401,9 @@ static void drop_held(struct HleWindow *w)
 static void on_flip(int fd, unsigned seq, unsigned sec, unsigned usec, unsigned crtc, void *user)
 {
     struct HleWindow *w = user;
+    if (w != g_wk.win) {
+        return;         /* the run's before this one (hle_kms_hand_over): its pointer */
+    }
     if (w->next >= 0) {
         w->front = w->next;
         w->next = -1;
