@@ -179,6 +179,18 @@ void hle_draw_snap_end(void);
 unsigned hle_draw_zeq(const HleCmdDraw *c, uint32_t ds_id);
 /* The next draw runs without the driver's LRZ (vk/quirks.h HLE_QUIRK_LRZ_CLEAR). */
 bool hle_draw_lrz_off(void);
+/* Pass look-ahead (back.c pass_look): the state's depth use, followed through
+ * the queued state commands without applying them. */
+typedef struct HleDepthUse {
+    uint32_t zen, zwrite, sten;
+} HleDepthUse;
+void hle_draw_depth_use(HleDepthUse *u);
+void hle_draw_depth_use_part(HleDepthUse *u, uint32_t off, uint32_t len, const void *bytes);
+/* Before a pass on rt / ds: what c samples is made readable, unless the pass
+ * renders it. */
+void hle_draw_tex_hoist(const HleCmdDraw *c, uint32_t rt_id, uint32_t ds_id, VkCommandBuffer cb);
+/* c samples the surface id (or the one it is a view of) */
+bool hle_draw_samples(const HleCmdDraw *c, uint32_t id);
 /* What the next hle_draw_cmd_draw has bound of that (back.c): the bits, or 0. */
 extern unsigned g_hle_zeq;
 /* In the open pass: rt's view as input attachment 0 and depth view zv as the

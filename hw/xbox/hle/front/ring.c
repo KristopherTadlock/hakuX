@@ -83,6 +83,19 @@ void hle_ring_consume(HleRing *r)
     __atomic_store_n(&r->tail, tail + rec_bytes(h->len), __ATOMIC_RELEASE);
 }
 
+const HleCmdHdr *hle_ring_look(HleRing *r, uint32_t *pos)
+{
+    const uint32_t head = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
+    while (*pos != head) {
+        const HleCmdHdr *h = (const HleCmdHdr *)(r->buf + (*pos & r->mask));
+        *pos += rec_bytes(h->len);
+        if (h->op != HLE_OP_PAD) {
+            return h;
+        }
+    }
+    return NULL;
+}
+
 uint32_t hle_ring_used(HleRing *r)
 {
     return __atomic_load_n(&r->head, __ATOMIC_ACQUIRE) -

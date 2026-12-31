@@ -120,6 +120,19 @@ static void test_overflow(void)
     HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, buf, 512) == 0);
 }
 
+/* The point size: written, unless the key says the draw is no point list. */
+static void test_point_size(void)
+{
+    HleVshKey k = { .in_mask = (1u << 0) | (1u << 3) | (1u << 4) };
+    HT_CHECK(sizeof(k) == 16);          /* the pipeline record's */
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, "gl_PointSize = ") != NULL);
+    k.no_psize = 1;
+    HT_CHECK(hle_vsh_glsl(&k_prog[0][0], NSLOTS, &k, buf, sizeof(buf)) > 0);
+    HT_CHECK(strstr(buf, "gl_PointSize = ") == NULL);
+    HT_CHECK(strstr(buf, "gl_Position = ") != NULL);
+}
+
 int main(void)
 {
     HT_RUN(test_program);
@@ -128,5 +141,6 @@ int main(void)
     HT_RUN(test_stops_at_final);
     HT_RUN(test_unwritten_fog);
     HT_RUN(test_overflow);
+    HT_RUN(test_point_size);
     HT_DONE();
 }

@@ -22,6 +22,7 @@
 #include "hw/xbox/hle/prop.h"
 #include "hw/xbox/hle/front/arena.h"
 #include "hw/xbox/hle/mem/guestmem.h"
+#include "hw/xbox/hle/shader/alpha.h"
 #include "hw/xbox/hle/shader/ffhw.h"
 #include "hw/xbox/hle/shader/vsh.h"
 
@@ -1394,6 +1395,39 @@ static void front_stale(const PbObj *o)
 
 static void shown_part(const PbObj *o, uint32_t ax, uint32_t ay, uint32_t *w, uint32_t *h);
 
+/* How far the decoder may run ahead of the GPU: at a swap it waits until all
+ * but the last SWAP_AHEAD frames are drawn. Without this only the command
+ * ring (16 MB) and the upload arena held it back, and a title the GPU can't
+ * keep up with was shown seconds late: OutRun 2 on a Mali-G52, 6 frames a
+ * second, 2010 ms after its swap (12 frames), all of it input delay. A GPU
+ * that keeps up is never two whole frames behind, so nothing waits there,
+ * and one that doesn't has always the next frame ready: the rate is the
+ * same. debug.hakux.ahead, else HAKUX_HLE_AHEAD: the frames (0: no limit). */
+#define SWAP_AHEAD     2
+#define SWAP_AHEAD_MAX 8
+
+static void swap_ahead(uint64_t value)
+{
+    static uint64_t vals[SWAP_AHEAD_MAX], n;
+    static int limit = -1;
+    if (!(n % 64)) {                    /* the property live, the variable as a default */
+        char v[PROP_VALUE_MAX];
+        hle_prop_get("debug.hakux.ahead", v);
+        const char *e = v[0] ? v : getenv("HAKUX_HLE_AHEAD");
+        const int l = e && e[0] ? MIN(MAX(atoi(e), 0), SWAP_AHEAD_MAX) : SWAP_AHEAD;
+        if (l != limit) {
+            hle_log("hakuX-hle-pb", "the decoder waits %d frames ahead of the GPU%s", l,
+                    l ? "" : " (no limit)");
+        }
+        limit = l;
+    }
+    const uint64_t before = n >= (uint64_t)limit ? vals[(n - (uint64_t)limit) % SWAP_AHEAD_MAX] : 0;
+    vals[n++ % SWAP_AHEAD_MAX] = value;
+    if (limit && before) {
+        hle_tl_wait(before);
+    }
+}
+
 /* FLIP_INCREMENT_WRITE: the frame in the colour target is done; it goes to
  * the display (D3D's vblank handler shows it there too). The display scans
  * out D3D's back buffer, whatever is bound: a target smaller than the
@@ -1437,7 +1471,7 @@ static void swap(void)
     __atomic_store_n(&g_pd.shown_ns, hle_now_ns(), __ATOMIC_RELAXED);
     g_pd.shown_written = fo ? fo->written : 0;
     HleCmdSwap *c = begin(HLE_OP_SWAP, sizeof(*c));
-    c->value = hle_fe_next_value();
+    const uint64_t value = c->value = hle_fe_next_value();
     c->swap_id = ++g_pd.swap_ids;
     shown_part(fo, ax, ay, &c->src_w, &c->src_h);
     g_pd.swaps++;
@@ -1458,6 +1492,7 @@ static void swap(void)
     }
     g_pd.swap_wseq = g_pd.wseq;
     __atomic_store_n(&g_pd.ahead_pa, 0, __ATOMIC_RELEASE);
+    swap_ahead(value);
 }
 
 void hle_pbd_trap(void)
@@ -1844,6 +1879,8 @@ typedef struct VshHash {
     bool ok;
     uint64_t h;
     uint32_t pgen, start;               /* a program's: the memory and start it was read at */
+    HleD0a d0a;                         /* where its diffuse alpha comes from (HLE_QUIRK_ALPHA_PROOF) */
+    HleD0aMath math;                    /* its arithmetic (HLE_D0A_MATH) */
     uint8_t slots[16 * HLE_VSH_MAX_SLOTS];
 } VshHash;
 static VshHash g_vh_prog, g_vh_ff;
@@ -1901,6 +1938,8 @@ static uint64_t send_vsh(const void *slots, uint32_t n, VshHash *vc)
             vc->h = h;
             memcpy(vc->slots, slots, 16 * n);
         }
+        vc->d0a = hle_quirk(HLE_QUIRK_ALPHA_PROOF) ? hle_vsh_d0a(slots, n, &vc->math)
+                                                    : (HleD0a){ HLE_D0A_UNKNOWN, 0, 0, false };
     }
     return vsh_put(h, slots, n);
 }
@@ -3137,6 +3176,89 @@ void hle_pbd_vis_counts(uint64_t *tests, uint64_t *kicks)
     *kicks = g_pd.vis_kicks;
 }
 
+/* The vertices of the draw being made, where the CPU reads them, for
+ * diffuse_amin: by binding (NULL: not looked at), n of them. */
+static struct {
+    const uint8_t *p[HLE_DRAW_MAX_BIND];
+    uint32_t n;
+} g_vtx;
+#define VTX_SCAN_MAX 4096               /* more vertices than this aren't looked at */
+
+/* The values v[reg].comp takes over the draw's vertices, lo to hi; false
+ * when they aren't looked at. */
+static bool input_range(const HleCmdDraw *d, unsigned reg, unsigned comp, float *lo, float *hi)
+{
+    const uint32_t x = d->attr[reg], size = (x >> 4) & 0xF, type = x & 0xF, b = (x >> 8) & 0xFF;
+    if (!d->nbind || !size) {
+        *lo = *hi = g_pd.cur[reg][comp];
+        return *lo == *lo;
+    }
+    if (type != 6 && comp >= size) {
+        *lo = *hi = comp == 3 ? 1.0f : 0.0f;
+        return true;
+    }
+    if (b >= HLE_DRAW_MAX_BIND || !g_vtx.p[b] || g_vtx.n > VTX_SCAN_MAX || size != 4 || comp != 3) {
+        return false;
+    }
+    const uint32_t st = b < d->nbind ? d->bind_stride[b] : 0, n = st ? g_vtx.n : 1;
+    const uint8_t *p = g_vtx.p[b] + (x >> 16);
+    if (type == 0 || type == 4) {                       /* a byte, whichever the order */
+        uint8_t m = 255;
+        for (uint32_t i = 0; i < n && m; i++) {
+            m = MIN(m, p[i * st + 3]);
+        }
+        *lo = m / 255.0f;
+        *hi = 1.0f;
+        return true;
+    }
+    if (type != 2) {
+        return false;
+    }
+    *lo = *hi = 1.0f;
+    for (uint32_t i = 0; i < n; i++) {
+        float v;
+        memcpy(&v, p + i * st + 12, 4);
+        if (!isfinite(v)) {
+            return false;
+        }
+        *lo = i && *lo < v ? *lo : v;
+        *hi = i && *hi > v ? *hi : v;
+    }
+    return true;
+}
+
+/* The lowest alpha of the draw's diffuse colour (d's program sent), 0 when
+ * it isn't known, or no test asks for it. */
+static float diffuse_amin(const HleCmdDraw *d, bool ff)
+{
+    const unsigned func = R(0x033C) & 7;
+    if (!hle_quirk(HLE_QUIRK_ALPHA_PROOF) || !R(0x0300) || func < 4 || func > 6) {
+        return 0.0f;
+    }
+    const VshHash *vc = ff ? &g_vh_ff : &g_vh_prog;
+    const HleD0a s = vc->d0a;
+    float lo = 0.0f, hi;
+    if (s.kind == HLE_D0A_ONE) {
+        lo = 1.0f;
+    } else if (s.kind == HLE_D0A_CONST) {
+        if (!ff) {
+            memcpy(&lo, &g_pd.consts[s.reg][s.comp], 4);
+        } else {
+            regs_f(&lo, 0x03B4, 1);     /* the material's (ff_consts) */
+        }
+    } else if (s.kind == HLE_D0A_INPUT) {
+        lo = input_range(d, s.reg, s.comp, &lo, &hi) ? lo : 0.0f;
+    } else if (s.kind == HLE_D0A_MATH) {
+        const HleD0a in = vc->math.in;
+        if (in.kind != HLE_D0A_INPUT || !input_range(d, in.reg, in.comp, &lo, &hi)) {
+            lo = -INFINITY;
+            hi = INFINITY;
+        }
+        lo = hle_d0a_math_min(&vc->math, g_pd.consts, lo, hi);
+    }
+    return lo > 0.0f ? MIN(lo, 1.0f) : 0.0f;
+}
+
 /* The rest of a draw whose vertices and indices d holds: the stages'
  * textures, the constants (a program's, or the fixed-function stage's from
  * its methods) and the attributes' current values after them, the state
@@ -3194,6 +3316,8 @@ static void emit(HleCmdDraw *d)
     state();
     uint32_t zf = (R(NV097_SET_SURFACE_FORMAT) >> 4) & 0xF;
     d->vsh = ff ? ff_program() : program();
+    d->diffuse_amin = diffuse_amin(d, ff);
+    memset(&g_vtx, 0, sizeof(g_vtx));
     d->consts_off = c_off;
     /* the integer formats' 2^-n, the shaders adding the rest (HLE_ZNORM_GLSL);
      * a float format's own (zfloat_scale) */
@@ -3259,6 +3383,8 @@ static void draw_imm(void)
     for (unsigned a = 0; a < ATTRS; a++) {
         d.attr[a] = (4u << 4 | 2u) | (16u * a) << 16;       /* F, 4 components */
     }
+    g_vtx.p[0] = (const uint8_t *)g_pd.imm;
+    g_vtx.n = n;
     emit(&d);
 }
 
@@ -3287,6 +3413,8 @@ static void draw_inline(void)
     d.nbind = 1;
     d.bind_off[0] = off;
     d.bind_stride[0] = vsize;
+    g_vtx.p[0] = (const uint8_t *)g_pd.inl;
+    g_vtx.n = n;
     emit(&d);
 }
 
@@ -3526,6 +3654,8 @@ static void draw_arrays(void)
         end[b] = MAX(end[b], pa - base[b] + attr_bytes(fmt));
         d.attr[a] = (fmt & 0xFF) | b << 8 | (pa - base[b]) << 16;
     }
+    memset(&g_vtx, 0, sizeof(g_vtx));
+    g_vtx.n = hi - lo + 1;
     for (unsigned b = 0; b < d.nbind; b++) {
         uint32_t st = d.bind_stride[b];
         uint32_t from = base[b] + (st ? lo * st : 0);
@@ -3544,6 +3674,7 @@ static void draw_arrays(void)
             d.guest_vb |= 1u << b;
             d.bind_off[b] = from;
             g_pd.vb_place++;
+            g_vtx.p[b] = src;
             continue;
         }
         uint8_t *dst;
@@ -3557,6 +3688,7 @@ static void draw_arrays(void)
         }
         memcpy(dst, src, len);
         d.bind_off[b] = off;
+        g_vtx.p[b] = src;
         g_pd.vb_copied++;
         bool pos = ((R(NV097_SET_VERTEX_DATA_ARRAY_FORMAT) >> 4) & 0xF) && ((d.attr[0] >> 8) & 0xFF) == b;
         vbrace(from, len, st, pos ? (int)(d.attr[0] >> 16) : -1, dst);

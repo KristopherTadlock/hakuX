@@ -23,6 +23,7 @@ set(HLE_PURE_SOURCES
   ${REPO_ROOT}/hw/xbox/hle/front/arena.c
   ${REPO_ROOT}/hw/xbox/hle/mem/pageuse.c
   ${REPO_ROOT}/hw/xbox/hle/tex/xg_swizzle.c
+  ${REPO_ROOT}/hw/xbox/hle/shader/alpha.c
   ${REPO_ROOT}/hw/xbox/hle/shader/ff_gen.c
   ${REPO_ROOT}/hw/xbox/hle/shader/ffhw.c
   ${REPO_ROOT}/hw/xbox/hle/shader/vsh.c
@@ -51,6 +52,8 @@ hle_test(test_ffgen)
 hle_test(test_vsh)
 hle_test(test_ffhw)
 hle_test(test_psh)
+hle_test(test_alpha)
+target_link_libraries(test_alpha m)
 hle_test(test_apu_hrtf)
 hle_test(test_cheats)
 hle_test(test_linux_rules)

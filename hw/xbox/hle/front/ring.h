@@ -29,5 +29,8 @@ void hle_ring_publish(HleRing *r);
 const HleCmdHdr *hle_ring_peek(HleRing *r);
 void hle_ring_consume(HleRing *r);
 uint32_t hle_ring_used(HleRing *r);
+/* The consumer looking ahead without consuming: the published record at *pos
+ * (its first: r->tail), padding skipped, and *pos past it; NULL at the end. */
+const HleCmdHdr *hle_ring_look(HleRing *r, uint32_t *pos);
 
 #endif

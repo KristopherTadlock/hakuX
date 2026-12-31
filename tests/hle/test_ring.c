@@ -44,6 +44,14 @@ static void test_wrap_and_full(void)
     hle_ring_publish(&r);
     uint32_t seen[3], n = 0;
     const HleCmdHdr *h;
+    uint32_t pos = r.tail, ahead = 0;                  /* looking ahead consumes nothing */
+    while ((h = hle_ring_look(&r, &pos)) != NULL) {
+        HT_EQ_INT(h->op, HLE_OP_KICK);
+        HT_EQ_U32(((const uint32_t *)hle_cmd_payload(h))[0], 2 + ahead);
+        ahead++;
+    }
+    HT_EQ_INT(ahead, 3);
+    HT_CHECK(hle_ring_look(&r, &pos) == NULL);
     while ((h = hle_ring_peek(&r)) != NULL) {
         HT_EQ_INT(h->op, HLE_OP_KICK);                 /* the pad is never returned */
         seen[n++] = ((const uint32_t *)hle_cmd_payload(h))[0];

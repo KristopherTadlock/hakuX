@@ -264,7 +264,7 @@ typedef struct HleCmdTex {
     uint32_t xfmt;              /* X_D3DFORMAT code */
     uint32_t w, h, d, levels, faces;
     uint32_t arena_off, arena_len;
-    uint32_t pad;
+    uint32_t amin;              /* the texels' lowest alpha, 0..255 (0: not looked at) */
 } HleCmdTex;
 
 #define HLE_DRAW_MAX_BIND 16
@@ -311,6 +311,8 @@ typedef struct HleCmdDraw {
                                    diffuse register's current value (float4), 0 = none */
     float wscale;               /* untransformed FF draws: 1 / the projection's W-buffer
                                    far w (W-buffering stores w / wfar); 0 = keep z */
+    float diffuse_amin;         /* the vertices' lowest diffuse alpha, 0..1, for the
+                                   alpha test's proof (shader/alpha.h); 0 = not known */
 } HleCmdDraw;
 
 #define HLE_DRAW_GUEST_FVF (1u << 31)

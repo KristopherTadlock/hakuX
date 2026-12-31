@@ -14,6 +14,7 @@
 #include "hw/xbox/hle/tex/xdk.h"
 #include "hw/xbox/hle/tex/xdk_res.h"
 #include "hw/xbox/hle/mem/guestmem.h"
+#include "hw/xbox/hle/shader/alpha.h"
 #include "hw/xbox/hle/shader/ff.h"
 #include "hw/xbox/hle/shader/ffhw.h"
 #include "hw/xbox/hle/shader/glsl_compile.h"
@@ -105,6 +106,7 @@ typedef struct HleVkTex {
     VkImageView cube_view;      /* cubes: the six faces as a cube (binding 2) */
     uint32_t slot;              /* sampled_images[] index */
     bool linear;                /* Xbox linear format: texel coordinates */
+    uint8_t amin;               /* the lowest alpha of its texels (HleCmdTex) */
 } HleVkTex;
 
 /* A pipeline table entry's state: made (VK_NULL_HANDLE: it failed, not tried
@@ -1015,6 +1017,7 @@ void hle_draw_cmd_tex(const HleCmdTex *c, VkCommandBuffer cb)
         t->linear = (hle_fmt_info(c->xfmt)->flags & HLE_FI_LIN) != 0;
         write_tex_slot(t);
     }
+    t->amin = (uint8_t)c->amin;
     VkImageMemoryBarrier2 b = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
         .srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -1411,6 +1414,56 @@ void hle_draw_tex_prep(const HleCmdDraw *c, uint32_t rt_id, VkCommandBuffer cb)
                 }
             }
             hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    }
+}
+
+static uint32_t surf_root(uint32_t id)
+{
+    const HleVkSurf *s = id ? hle_surf_get(id) : NULL;
+    return s && s->d.parent ? s->d.parent : id;
+}
+
+bool hle_draw_samples(const HleCmdDraw *c, uint32_t id)
+{
+    const uint32_t root = surf_root(id);
+    for (unsigned st = 0; root && st < HLE_TSS_STAGES; st++) {
+        if (c->tex[st] && surf_root(c->tex[st]) == root) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void hle_draw_tex_hoist(const HleCmdDraw *c, uint32_t rt_id, uint32_t ds_id, VkCommandBuffer cb)
+{
+    for (unsigned st = 0; st < HLE_TSS_STAGES; st++) {
+        HleVkSurf *s = tex_surface(c->tex[st], rt_id);
+        if (s && s->layout != VK_IMAGE_LAYOUT_UNDEFINED &&
+            (s->general ? hle_surf_read_pending(s, rt_id)
+                        : s->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) &&
+            s->id != surf_root(rt_id) && s->id != surf_root(ds_id)) {
+            hle_surf_transition(cb, s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    }
+}
+
+void hle_draw_depth_use(HleDepthUse *u)
+{
+    const uint32_t *rs = g_dr.st.rs;
+    /* no state yet: anything */
+    *u = g_dr.st_valid ? (HleDepthUse){ rs[RS_ZENABLE], rs[RS_ZWRITEENABLE], rs[RS_STENCILENABLE] }
+                       : (HleDepthUse){ 1, 1, 1 };
+}
+
+void hle_draw_depth_use_part(HleDepthUse *u, uint32_t off, uint32_t len, const void *bytes)
+{
+    const struct { uint32_t rs, *to; } f[] = { { RS_ZENABLE, &u->zen }, { RS_ZWRITEENABLE, &u->zwrite },
+                                               { RS_STENCILENABLE, &u->sten } };
+    for (unsigned i = 0; i < ARRAY_SIZE(f); i++) {
+        const uint32_t at = (uint32_t)offsetof(HleCmdState, rs) + 4 * f[i].rs;
+        if (off <= at && at + 4 <= off + len) {
+            memcpy(f[i].to, (const uint8_t *)bytes + (at - off), 4);
         }
     }
 }
@@ -2995,6 +3048,51 @@ void hle_draw_psframe_poll(uint64_t swap)
     }
 }
 
+/* HAKUX_HLE_PROF: the draws that keep a discard after the alpha proof, by what
+ * was known of their alpha (every 20000 draws that had one) */
+static void proof_note(const HlePshKey *pk, const HleAlphaIn *in, const HleCmdState *s, float amin)
+{
+    static struct { uint64_t key; uint32_t n; } t[48];
+    static uint32_t nt, total, kept;
+    total++;
+    if (pk->alpha_test || pk->alpha_kill) {
+        kept++;
+        const uint64_t key = (uint64_t)(uint8_t)(in->tex[0] * 255.0f + 0.5f) |
+                             (uint64_t)(uint8_t)(in->diffuse * 255.0f + 0.5f) << 8 |
+                             (uint64_t)(uint8_t)(MIN(MAX(amin, 0.0f), 1.0f) * 255.0f + 0.5f) << 16 |
+                             (uint64_t)(s->rs[RS_ALPHAREF] & 0xFF) << 24 |
+                             (uint64_t)(pk->alpha_test ? pk->alpha_func + 1 : 0) << 32 |
+                             (uint64_t)pk->alpha_kill << 36 | (uint64_t)(pk->count & 0xF) << 40 |
+                             (uint64_t)!!s->rs[RS_ZWRITEENABLE] << 44 |
+                             (uint64_t)!!s->rs[RS_ALPHABLENDENABLE] << 45;
+        uint32_t i = 0;
+        while (i < nt && t[i].key != key) {
+            i++;
+        }
+        if (i < ARRAY_SIZE(t)) {
+            t[i].key = key;
+            t[i].n++;
+            nt = MAX(nt, i + 1);
+        }
+    }
+    if (total < 20000) {
+        return;
+    }
+    hle_log("hakuX-hle-prof", "alpha proof: %u of %u draws keep a discard", kept, total);
+    for (uint32_t i = 0; i < nt; i++) {
+        if (t[i].n * 50 >= kept) {
+            const uint64_t k = t[i].key;
+            hle_log("hakuX-hle-prof", "  %u: texture 0 >= %u, diffuse >= %u, result >= %u; func %u "
+                    "ref %u kill %x stages %u zwrite %u blend %u", t[i].n, (unsigned)(k & 0xFF),
+                    (unsigned)(k >> 8 & 0xFF), (unsigned)(k >> 16 & 0xFF),
+                    (unsigned)(k >> 32 & 0xF), (unsigned)(k >> 24 & 0xFF), (unsigned)(k >> 36 & 0xF),
+                    (unsigned)(k >> 40 & 0xF), (unsigned)(k >> 44 & 1), (unsigned)(k >> 45 & 1));
+        }
+    }
+    memset(t, 0, sizeof(t));
+    nt = total = kept = 0;
+}
+
 static void psframe_log(const HleCmdDraw *c, const HleCmdState *s, const HlePshKey *pk,
                         uint32_t rt_id, const uint32_t *psc)
 {
@@ -3584,6 +3682,24 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         }
         pc.psc[16] = s->rs[HLE_PS_FINAL_C0];
         pc.psc[17] = s->rs[HLE_PS_FINAL_C1];
+        if ((k.pk.alpha_test || k.pk.alpha_kill) && hle_quirk(HLE_QUIRK_ALPHA_PROOF)) {
+            HleAlphaIn in_a = { { 0 }, c->diffuse_amin };
+            for (unsigned st = 0; st < 4; st++) {
+                const HleVkTex *t = c->tex[st] ? tex_find(c->tex[st]) : NULL;
+                const bool border = s->tss[st][TSS_ADDRESSU] == 4 || s->tss[st][TSS_ADDRESSV] == 4 ||
+                                    s->tss[st][TSS_ADDRESSW] == 4;
+                in_a.tex[st] = t && !border ? t->amin / 255.0f : 0.0f;
+            }
+            if (k.pk.alpha_test &&
+                hle_alpha_always(k.pk.alpha_func, (s->rs[RS_ALPHAREF] & 0xFF) / 255.0f,
+                                 hle_psh_alpha_min(&k.pk, &in_a, pc.psc))) {
+                k.pk.alpha_test = 0;
+            }
+            k.pk.alpha_kill = hle_psh_kills(&k.pk, &in_a);
+            if (g_hle_prof_on) {
+                proof_note(&k.pk, &in_a, s, hle_psh_alpha_min(&k.pk, &in_a, pc.psc));
+            }
+        }
         for (unsigned st = 1; st < 4; st++) {   /* each bump stage's matrix */
             unsigned m = (k.pk.tex_modes >> (5 * st)) & 0x1F;
             if (m == HLE_PST_BUMPENVMAP || m == HLE_PST_BUMPENVMAP_LUM) {
@@ -3699,6 +3815,7 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
         k.vk.cmp_mask = cmps;
         k.vk.flat = s->rs[RS_SHADEMODE] == 0x1D00;
         k.vk.spec_off = !s->spec;
+        k.vk.no_psize = c->prim != 0 && hle_quirk(HLE_QUIRK_NO_PSIZE);
         k.vk.fog_table = s->rs[RS_FOGENABLE] && (s->rs[RS_FOGTABLEMODE] & 3) != 0;
     }
     if (!s->psh) {
@@ -3743,6 +3860,10 @@ void hle_draw_cmd_draw(const HleCmdDraw *c, VkCommandBuffer cb, uint32_t rt_id, 
               ((cw >> 8) & 1 ? VK_COLOR_COMPONENT_G_BIT : 0) |
               (cw & 1 ? (bgra ? VK_COLOR_COMPONENT_R_BIT : VK_COLOR_COMPONENT_B_BIT) : 0) |
               ((cw >> 24) & 1 ? VK_COLOR_COMPONENT_A_BIT : 0);
+    if (k.blend_en && !k.src && k.dst == 1 && k.op == 0x8006 && hle_quirk(HLE_QUIRK_ALPHA_PROOF)) {
+        k.wmask = 0;                    /* 0 x the colour + the target: nothing is written */
+        k.blend_en = 0;
+    }
     k.cfmt = rt ? rt->fmt : 0;
     k.dfmt = ds ? ds->fmt : 0;
     k.topo_class = c->prim == 0 ? 0 : c->prim <= 2 ? 1 : 2;

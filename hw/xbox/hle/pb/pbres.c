@@ -9,10 +9,12 @@
 #include "hw/xbox/hle/mem/barrier.h"
 #include "hw/xbox/hle/mem/guestmem.h"
 #include "hw/xbox/hle/pb/pbres.h"
+#include "hw/xbox/hle/shader/alpha.h"
 #include "hw/xbox/hle/tex/xdk_res.h"
 #include "hw/xbox/hle/tex/xg_swizzle.h"
 #include "hw/xbox/hle/vk/back.h"
 #include "hw/xbox/hle/vk/guest_ram.h"
+#include "hw/xbox/hle/vk/quirks.h"
 
 /* ---- arena ------------------------------------------------------------------- */
 
@@ -231,6 +233,7 @@ static bool yuv_define(uint32_t id, const uint32_t h5[5], const HleResDesc *d)
     c->faces = 1;
     c->arena_off = off;
     c->arena_len = total;
+    c->amin = 255;
     return true;
 }
 
@@ -406,6 +409,8 @@ static bool tex_define(uint32_t id, const uint32_t h5[5], const HleResDesc *dp,
     c->faces = faces;
     c->arena_off = off;
     c->arena_len = total;
+    /* the guest's texels, borders and padding with them: no higher than what is sampled */
+    c->amin = hle_quirk(HLE_QUIRK_ALPHA_PROOF) ? hle_texels_alpha_min(d.fmt, src, ri.bytes, pal, npal) : 0;
     return true;
 }
 

@@ -43,6 +43,7 @@ static struct {
     bool pass_open;
     uint64_t zeq_wgen;          /* the depth buffer's wgen at the open pass's last
                                    depth read barrier (hle_draw_zeq); 0 none yet */
+    bool no_ds;                 /* the open pass left the depth buffer out (pass_look) */
     bool pend_clear;
     uint32_t pend_flags, pend_s;
     VkClearColorValue pend_color;
@@ -244,8 +245,8 @@ static void on_complete(uint64_t completed)
      * (PGR2 loops on GetVisibilityTestResult right after kicking; Halo sends
      * nothing more after its one kick) would otherwise poll forever once the
      * render thread went idle. */
-    if (hle_atomic_read(&g_vis.npend)) {
-        hle_event_set(&g_back.kick);
+    if (hle_atomic_read(&g_vis.npend) || hle_quirk(HLE_QUIRK_HOLD_BUSY)) {
+        hle_event_set(&g_back.kick);    /* and a boundary held while the GPU was busy goes */
     }
 }
 
@@ -347,6 +348,14 @@ static struct {
     } sum[PT_MAX];
     int64_t last_log;
 } g_pt;
+
+/* debug.hakux.passlog=N: the next N passes, one line each (drivers without
+ * timestamps have no list of them otherwise) */
+static struct {
+    int left;
+    uint32_t w, h, clear;
+    uint64_t draws, verts;
+} g_plog;
 
 static void pt_slot_begin(VkCommandBuffer cb, unsigned slot)
 {
@@ -536,11 +545,72 @@ static VkClearColorValue color_of(uint32_t argb)
  * one (the draw merge count, hle_draw_ff_diag). */
 uint64_t hle_back_breaks;
 
+/* HLE_QUIRK_PASS_LOOK: what the pass about to open for the command in hand
+ * needs, from the commands queued up to the pass's certain end. What isn't
+ * known (the queue ends first) is needed. */
+typedef struct {
+    bool ds_used, ds_written;
+} PassLook;
+
+static PassLook pass_look(VkCommandBuffer cb)
+{
+    HleRing *r = hle_fe_ring();
+    uint32_t pos = __atomic_load_n(&r->tail, __ATOMIC_RELAXED);
+    PassLook l = { false, false };
+    HleDepthUse u;
+    hle_draw_depth_use(&u);
+    const HleCmdHdr *h;
+    for (unsigned n = 0; n < 8192 && (h = hle_ring_look(r, &pos)) != NULL; n++) {
+        const void *p = hle_cmd_payload(h);
+        switch (h->op) {
+        case HLE_OP_DRAW:
+            l.ds_used |= u.zen || u.sten;
+            l.ds_written |= (u.zen && u.zwrite) || u.sten;
+            hle_draw_tex_hoist(p, g_back.rt, g_back.ds, cb);
+            break;
+        case HLE_OP_CLEAR:
+            if (((const HleCmdClear *)p)->flags & (HLE_CLEAR_ZBUFFER | HLE_CLEAR_STENCIL)) {
+                l.ds_used = l.ds_written = true;
+            }
+            break;
+        case HLE_OP_STATE:
+            hle_draw_depth_use_part(&u, 0, sizeof(HleCmdState), p);
+            break;
+        case HLE_OP_STATE_PART: {
+            const HleCmdStatePart *sp = p;
+            hle_draw_depth_use_part(&u, sp->off, sp->len, sp + 1);
+            break;
+        }
+        case HLE_OP_VIEWPORT: case HLE_OP_VSH: case HLE_OP_VIS_BEGIN: case HLE_OP_VIS_END:
+        case HLE_OP_GAMMA: case HLE_OP_OVERLAY: case HLE_OP_KICK:
+            break;                      /* (a submission splits the pass: the rest looks again) */
+        case HLE_OP_SET_RT: {
+            const HleCmdSetRt *t = p;
+            if (t->rt == g_back.rt && t->ds == g_back.ds) {
+                break;
+            }
+            return l;
+        }
+        case HLE_OP_SWAP: case HLE_OP_COPY: case HLE_OP_TEX: case HLE_OP_READBACK:
+            return l;                   /* the pass ends here at the latest */
+        default:
+            l.ds_used = l.ds_written = true;
+            return l;
+        }
+    }
+    l.ds_used = l.ds_written = true;
+    return l;
+}
+
+static bool g_pass_cmd;                 /* the command in hand is a draw or a clear (dispatch) */
+static void park_before_pass(void);
+
 /* lrz_off: the pass's first draw runs without the driver's LRZ
  * (hle_draw_lrz_off; true when not known) */
 static bool open_pass(bool lrz_off)
 {
     hle_back_breaks++;
+    park_before_pass();
     HleVkSurf *rt = hle_surf_get(g_back.rt), *ds = hle_surf_get(g_back.ds);
     if (rt && !hle_surf_ensure(rt)) {
         rt = NULL;
@@ -571,6 +641,19 @@ static bool open_pass(bool lrz_off)
                                                       : VK_ATTACHMENT_LOAD_OP_LOAD;
         ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         ca.clearValue.color = cfresh ? (VkClearColorValue){ .float32 = { 0 } } : g_back.pend_color;
+    }
+    PassLook look = { true, true };
+    if (g_pass_cmd && hle_quirk(HLE_QUIRK_PASS_LOOK)) {
+        look = pass_look(cb);
+    }
+    const bool ds_clear = (pf & (HLE_CLEAR_ZBUFFER | HLE_CLEAR_STENCIL)) ||
+                          (ds && ds->layout == VK_IMAGE_LAYOUT_UNDEFINED);
+    g_back.no_ds = false;
+    if (rt && ds && !look.ds_used && !ds_clear) {
+        w = MIN(w, ds->w);
+        h = MIN(h, ds->h);
+        g_back.no_ds = true;
+        ds = NULL;
     }
     VkImageAspectFlags in_pass_clear = 0;   /* HLE_QUIRK_DS_SAME_LOAD */
     bool stencil = ds && (ds->aspect & VK_IMAGE_ASPECT_STENCIL_BIT);
@@ -632,6 +715,9 @@ static bool open_pass(bool lrz_off)
                                                                      : VK_IMAGE_ASPECT_STENCIL_BIT;
             da.loadOp = sa.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
         }
+        if (!look.ds_written && !ds_clear) {
+            da.storeOp = sa.storeOp = VK_ATTACHMENT_STORE_OP_NONE;      /* tested alone */
+        }
     }
     VkRenderingInfo ri = {
         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
@@ -639,6 +725,14 @@ static bool open_pass(bool lrz_off)
         .colorAttachmentCount = rt ? 1 : 0, .pColorAttachments = rt ? &ca : NULL,
         .pDepthAttachment = ds ? &da : NULL, .pStencilAttachment = stencil ? &sa : NULL };
     pt_pass_begin(cb, w, h, rt ? (int)rt->fmt : -1, ds != NULL, pf);
+    if (unlikely(g_plog.left > 0)) {
+        uint64_t pipes;
+        g_plog.w = w;
+        g_plog.h = h;
+        g_plog.clear = pf;
+        g_plog.draws = g_back.st.draws;
+        hle_draw_counts(&g_plog.verts, &pipes);
+    }
     T.vkCmdBeginRendering(cb, &ri);
     if (in_pass_clear) {
         VkClearAttachment za = { .aspectMask = in_pass_clear,
@@ -681,7 +775,10 @@ static void close_pass_why(unsigned why)
 {
     hle_back_breaks++;
     if (!g_back.pass_open && g_back.pend_clear) {
+        const bool cmd = g_pass_cmd;
+        g_pass_cmd = false;
         open_pass(false);                     /* clear-only pass: loadOp=CLEAR */
+        g_pass_cmd = cmd;
     }
     if (g_back.pass_open) {
         vis_pass_end(g_back.fr[g_back.cur].cb);
@@ -690,6 +787,16 @@ static void close_pass_why(unsigned why)
         g_back.pass_open = false;
         g_back.st.passes++;
         g_pe[why]++;
+        if (unlikely(g_plog.left > 0)) {
+            uint64_t verts, pipes;
+            hle_draw_counts(&verts, &pipes);
+            g_plog.left--;
+            hle_log("hakuX-hle-prof", "passlog: swap %llu rt %u ds %u %ux%u clear %x draws %llu "
+                    "verts %llu ended by %s", (unsigned long long)hle_back_swap_count(), g_back.rt,
+                    g_back.ds, g_plog.w, g_plog.h, g_plog.clear,
+                    (unsigned long long)(g_back.st.draws - g_plog.draws),
+                    (unsigned long long)(verts - g_plog.verts), k_pe_names[why]);
+        }
     }
 }
 #define close_pass() close_pass_why(PE_OTHER)
@@ -720,6 +827,15 @@ static struct {
 static int64_t g_pend_ns = HLE_PEND_NS;
 static bool g_dry_hold;
 
+/* HLE_QUIRK_HOLD_BUSY: how long a boundary may wait, 20 ms while the GPU has
+ * work of ours (it could not start this any sooner), and then the ring
+ * running dry doesn't send it either (0: it does). */
+#define HLE_HOLD_NS 20000000
+static inline int64_t hold_ns(void)
+{
+    return hle_quirk(HLE_QUIRK_HOLD_BUSY) && hle_tl_completed() < hle_tl_submitted() ? HLE_HOLD_NS : 0;
+}
+
 static void submit(uint64_t value);
 
 static void pend_flush(void)
@@ -739,7 +855,7 @@ static void pend_boundary(uint64_t value)
         g_pend.since = now;
     }
     g_pend.value = value;
-    if (++g_pend.n >= 16 || now - g_pend.since >= g_pend_ns ||
+    if (++g_pend.n >= 16 || now - g_pend.since >= MAX(g_pend_ns, hold_ns()) ||
         hle_atomic_read(&g_pend.urgent)) {
         pend_flush();
     }
@@ -749,7 +865,7 @@ static void pend_boundary(uint64_t value)
  * progress waiter hurries (or made urgent), is submitted */
 static inline void pend_age_check(void)
 {
-    if (unlikely(g_pend.n) && (hle_now_ns() - g_pend.since >= g_pend_ns ||
+    if (unlikely(g_pend.n) && (hle_now_ns() - g_pend.since >= MAX(g_pend_ns, hold_ns()) ||
                                hle_atomic_read(&g_pend.urgent))) {
         pend_flush();
     }
@@ -1375,16 +1491,179 @@ static void pix_write(uint64_t value)
             g_pix.n, changes, g_pix.x, g_pix.y, p);
 }
 
+/* A clear whose target was left before anything drew on it (OutRun 2 clears
+ * its scene's depth, then renders the car's reflection and shadow): kept for
+ * the target's return, where it is the pass's load operation. Anything else
+ * that could touch the surfaces makes it a pass first (park_check). */
+static struct {
+    bool on;
+    uint32_t rt, ds, flags, s;
+    VkClearColorValue color;
+    float z;
+} g_park;
+
+static void park_restore(void)
+{
+    g_back.pend_flags = g_park.flags;
+    g_back.pend_s = g_park.s;
+    g_back.pend_z = g_park.z;
+    g_back.pend_color = g_park.color;
+    g_back.pend_clear = true;
+    g_park.on = false;
+}
+
+/* (outside a pass, nothing pending for the bound target) */
+static void park_flush(void)
+{
+    if (!g_park.on) {
+        return;
+    }
+    close_pass();
+    const uint32_t rt = g_back.rt, ds = g_back.ds;
+    g_back.rt = g_park.rt;
+    g_back.ds = g_park.ds;
+    park_restore();
+    close_pass();                       /* the clear-only pass */
+    g_back.rt = rt;
+    g_back.ds = ds;
+}
+
+static uint32_t park_root(uint32_t id)
+{
+    const HleVkSurf *s = id ? hle_surf_get(id) : NULL;
+    return s && s->d.parent ? s->d.parent : id;
+}
+
+static bool park_touches(uint32_t id)
+{
+    const uint32_t r = park_root(id);
+    return r && (r == park_root(g_park.rt) || r == park_root(g_park.ds));
+}
+
+/* Before a command: a parked clear stays for those that can't see it. */
+static void park_check(const HleCmdHdr *h, const void *p)
+{
+    switch (h->op) {
+    case HLE_OP_STATE: case HLE_OP_STATE_PART: case HLE_OP_VIEWPORT: case HLE_OP_VSH:
+    case HLE_OP_CLEAR: case HLE_OP_TEX: case HLE_OP_VIS_BEGIN: case HLE_OP_VIS_END:
+    case HLE_OP_GAMMA: case HLE_OP_OVERLAY: case HLE_OP_KICK: case HLE_OP_SET_RT:
+        return;
+    case HLE_OP_DRAW:
+        if (!hle_draw_samples(p, g_park.rt) && !hle_draw_samples(p, g_park.ds)) {
+            return;
+        }
+        break;
+    case HLE_OP_OBJ_CREATE: {
+        const HleCmdObj *o = p;
+        if (!park_touches(o->s.id) && !park_touches(o->s.parent)) {
+            return;
+        }
+        break;
+    }
+    case HLE_OP_OBJ_DESTROY:
+        if (!park_touches(((const HleCmdObjDestroy *)p)->id)) {
+            return;
+        }
+        break;
+    case HLE_OP_UPLOAD:
+        if (!park_touches(((const HleCmdUpload *)p)->dst)) {
+            return;
+        }
+        break;
+    case HLE_OP_COPY: {
+        const HleCmdCopy *c = p;
+        if (!park_touches(c->src) && !park_touches(c->dst)) {
+            return;
+        }
+        break;
+    }
+    case HLE_OP_ZREAD: {
+        const HleCmdZRead *c = p;
+        if (!park_touches(c->src) && !park_touches(c->dst)) {
+            return;
+        }
+        break;
+    }
+    case HLE_OP_ZWRITE: {
+        const HleCmdZWrite *c = p;
+        if (!park_touches(c->src) && !park_touches(c->dst)) {
+            return;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    park_flush();
+}
+
+/* A pass is about to open (nothing begun yet): a parked clear that one of its
+ * queued draws samples is made now, or that draw would split the pass. */
+static void park_before_pass(void)
+{
+    if (likely(!g_park.on) || !g_pass_cmd) {
+        return;
+    }
+    HleRing *r = hle_fe_ring();
+    uint32_t pos = __atomic_load_n(&r->tail, __ATOMIC_RELAXED);
+    const HleCmdHdr *h;
+    for (unsigned n = 0; n < 8192 && (h = hle_ring_look(r, &pos)) != NULL; n++) {
+        const void *p = hle_cmd_payload(h);
+        if (h->op == HLE_OP_DRAW &&
+            (hle_draw_samples(p, g_park.rt) || hle_draw_samples(p, g_park.ds))) {
+            break;
+        }
+        if (h->op == HLE_OP_SWAP || h->op == HLE_OP_COPY || h->op == HLE_OP_READBACK ||
+            (h->op == HLE_OP_SET_RT && (((const HleCmdSetRt *)p)->rt != g_back.rt ||
+                                        ((const HleCmdSetRt *)p)->ds != g_back.ds))) {
+            return;                     /* the pass has ended by then */
+        }
+    }
+    if (!h) {
+        return;
+    }
+    const bool pend = g_back.pend_clear;
+    const uint32_t flags = g_back.pend_flags, st = g_back.pend_s;
+    const VkClearColorValue color = g_back.pend_color;
+    const float z = g_back.pend_z;
+    g_back.pend_clear = false;
+    park_flush();
+    g_back.pend_flags = flags;
+    g_back.pend_s = st;
+    g_back.pend_color = color;
+    g_back.pend_z = z;
+    g_back.pend_clear = pend;
+}
+
 static void cmd_set_rt(const HleCmdSetRt *c)
 {
     rtd_note(c->rt);
-    if (c->rt != g_back.rt || c->ds != g_back.ds) {
+    if (c->rt == g_back.rt && c->ds == g_back.ds) {
+        return;
+    }
+    if (!g_park.on && !g_back.pass_open && g_back.pend_clear && hle_quirk(HLE_QUIRK_PASS_LOOK)) {
+        g_park.rt = g_back.rt;
+        g_park.ds = g_back.ds;
+        g_park.flags = g_back.pend_flags;
+        g_park.s = g_back.pend_s;
+        g_park.z = g_back.pend_z;
+        g_park.color = g_back.pend_color;
+        g_park.on = true;
+        g_back.pend_clear = false;
+    } else {
         close_pass_why(PE_SETRT);
-        if (c->rt != g_back.rt) {
-            rtd_snap(g_back.rt);
+    }
+    if (c->rt != g_back.rt) {
+        rtd_snap(g_back.rt);
+    }
+    g_back.rt = c->rt;
+    g_back.ds = c->ds;
+    if (g_park.on) {
+        if (g_park.rt == c->rt && g_park.ds == c->ds) {
+            park_restore();
+        } else if (park_touches(c->rt) || park_touches(c->ds)) {
+            park_flush();               /* one of its surfaces with another */
         }
-        g_back.rt = c->rt;
-        g_back.ds = c->ds;
     }
 }
 
@@ -1575,7 +1854,7 @@ static void cmd_clear(const HleCmdClear *c)
         if (!g_back.pass_open && !open_pass(true)) {
             return;
         }
-        if (clear_masked(c, rt, ds, flags)) {
+        if (clear_masked(c, rt, g_back.no_ds ? NULL : ds, flags)) {
             if (!g_back.warned_partial) {
                 g_back.warned_partial = true;
                 hle_log("hakuX-hle-back", "partial channel clear 0x%x: masked", flags);
@@ -1907,7 +2186,7 @@ static void cmd_swap(const HleCmdSwap *c)
 static void back_props_poll(uint64_t swap)
 {
     static int64_t next_poll;
-    static HleProp log_prop, lose_prop;
+    static HleProp log_prop, lose_prop, pass_prop;
     if ((int64_t)swap < next_poll) {
         return;
     }
@@ -1917,6 +2196,9 @@ static void back_props_poll(uint64_t swap)
         atoi(v) != g_vis_dbg.all) {
         g_vis_dbg.all = atoi(v) != 0;
         hle_log("hakuX-hle-back", "vis: visall=%d", g_vis_dbg.all);
+    }
+    if (hle_prop_new(&pass_prop, "debug.hakux.passlog", v)) {
+        g_plog.left = atoi(v);
     }
     if (hle_prop_new(&log_prop, "debug.hakux.vislog", v)) {
         g_vis_dbg.nlog = atoi(v);
@@ -2409,6 +2691,10 @@ uint64_t hle_back_submits(void)
 static void dispatch(const HleCmdHdr *h)
 {
     const void *p = hle_cmd_payload(h);
+    if (unlikely(g_park.on)) {
+        park_check(h, p);
+    }
+    g_pass_cmd = h->op == HLE_OP_DRAW || h->op == HLE_OP_CLEAR;
     switch (h->op) {
     case HLE_OP_STATE: case HLE_OP_STATE_PART: case HLE_OP_VIEWPORT: case HLE_OP_VSH:
     case HLE_OP_OBJ_CREATE: case HLE_OP_KICK: case HLE_OP_DRAW:
@@ -2490,7 +2776,12 @@ static void dispatch(const HleCmdHdr *h)
             close_pass_why(PE_LREAD);
         }
         if (hle_draw_tex_needs_prep(p, g_back.rt)) {
-            close_pass_why(PE_PREP);             /* sampled render targets change layout */
+            /* sampled render targets change layout; a clear waiting for its
+             * pass stays, when it is of nothing the draw samples */
+            if (g_back.pass_open || !hle_quirk(HLE_QUIRK_PASS_LOOK) ||
+                hle_draw_samples(p, g_back.rt) || hle_draw_samples(p, g_back.ds)) {
+                close_pass_why(PE_PREP);
+            }
             hle_draw_tex_prep(p, g_back.rt, cb_get());
         }
         /* combiner stages reading the target at their own coordinates: a
@@ -2517,7 +2808,8 @@ static void dispatch(const HleCmdHdr *h)
                 g_pt.fb++;
             }
             g_hle_zeq = zv ? zq : 0;
-            hle_draw_cmd_draw(p, g_back.fr[g_back.cur].cb, g_back.rt, g_back.ds, &g_back.vp);
+            hle_draw_cmd_draw(p, g_back.fr[g_back.cur].cb, g_back.rt, g_back.no_ds ? 0 : g_back.ds,
+                              &g_back.vp);
             g_back.st.draws++;
             if (g_pix.active) {
                 pix_after(p);
@@ -2621,7 +2913,11 @@ static void *render_thread(void *opaque)
             hle_now_ns() - g_pend.since < g_pend_ns) {
             continue;                   /* debug: held until it ages (WFE waits above) */
         }
-        if (!hle_vk_lost()) {
+        const bool hold = g_pend.n && !hle_vk_lost() && !hle_atomic_read(&g_pend.urgent) &&
+                          hle_now_ns() - g_pend.since < hold_ns();
+        if (hold) {
+            /* asleep until the GPU is done (on_complete), a commit or a waiter */
+        } else if (!hle_vk_lost()) {
             pend_flush();               /* the ring ran dry: submit what waits */
         }
         if (hle_ring_peek(r)) {

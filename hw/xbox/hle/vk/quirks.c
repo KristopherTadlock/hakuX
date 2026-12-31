@@ -53,6 +53,13 @@ static bool powervr_old(const HleDriver *d)
     return d->props.vendorID == 0x1010 && d->props.driverVersion < 0x00582558u;
 }
 
+/* Mesa's PanVK on a Bifrost Mali (G31, G51, G52, G71, G72, G76: architecture 6
+ * and 7). deviceID is the GPU's product id, the architecture its top digit. */
+static bool panvk_bifrost(const HleDriver *d)
+{
+    return d->drv.driverID == VK_DRIVER_ID_MESA_PANVK && d->props.deviceID >> 28 < 9;
+}
+
 static bool mali_g615(const HleDriver *d)
 {
     return mali(d) && strstr(d->props.deviceName, "Mali-G615") != NULL;
@@ -207,6 +214,17 @@ static const HleQuirk k_quirks[] = {
      * releases between are untested, so on for Arm's driver before r40;
      * HAKUX_HLE_QUIRKS=+no_sem_wait tries it elsewhere. */
     { HLE_QUIRK_NO_SEM_WAIT, "no_sem_wait", arm_before_r40 },
+    /* Mali-G52 (RK3566), Mesa 26.3.3: JSRF's title scene, the GPU full, 80 %
+     * of it vertex work (2026-12-30) */
+    { HLE_QUIRK_NO_PSIZE, "no_psize", panvk_bifrost },
+    /* the same scene's shadow volumes add 0 to the colour of whole screens;
+     * and most of its alpha tests compare a texture without a clear texel */
+    { HLE_QUIRK_ALPHA_PROOF, "alpha_proof", panvk_bifrost },
+    /* OutRun 2's demo drive, the same 1000 frames: its main pass was cut in
+     * four or five, 21.8 fps; 23.4 with the fences held, 24.1 with the look
+     * ahead as well */
+    { HLE_QUIRK_HOLD_BUSY, "hold_busy", panvk_bifrost },
+    { HLE_QUIRK_PASS_LOOK, "pass_look", panvk_bifrost },
 };
 
 static uint32_t g_defaults;

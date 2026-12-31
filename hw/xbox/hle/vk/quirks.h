@@ -96,6 +96,31 @@ enum {
      * Arm's driver before r40, whose r34p0 lost the device this way on a
      * Mali-G52 (mid-game, across titles) and on a Mali-G57 (JSRF). */
     HLE_QUIRK_NO_SEM_WAIT = 1u << 14,
+    /* A vertex shader that writes gl_PointSize costs the GPU's index-driven
+     * shading: Mali's Bifrost can't write it there, so PanVK then runs the
+     * whole shader for every vertex between a draw's lowest and highest index,
+     * used or not, before any culling. Programs write it for point lists
+     * only (vk/draw.c, shader/vsh.c). */
+    HLE_QUIRK_NO_PSIZE = 1u << 15,
+    /* A pixel shader that may discard makes the draws over the same pixels
+     * wait for each other, and nothing covered is dropped before shading:
+     * the alpha test is left out where it can't reject a pixel, and a blend
+     * that keeps the target's colour becomes a colour mask of 0
+     * (shader/alpha.h, vk/draw.c). */
+    HLE_QUIRK_ALPHA_PROOF = 1u << 16,
+    /* A submission ends the open pass, and the next one loads the colour and
+     * depth it stored: on a slow tile-based GPU a title's many small fences
+     * cost whole screens of that. They wait while the GPU is still busy with
+     * what it has (back.c hold_ns). */
+    HLE_QUIRK_HOLD_BUSY = 1u << 17,
+    /* Every pass on a tile-based GPU reads its targets into the tiles and
+     * writes them back, whatever it draws. The commands already queued tell
+     * what the pass about to open needs (back.c pass_look): the render
+     * targets its draws sample are made readable before it rather than by
+     * splitting it, a depth buffer it doesn't use stays out of it and one it
+     * only tests is not written back, and a clear followed by a change of
+     * target waits for the target's return instead of making a pass. */
+    HLE_QUIRK_PASS_LOOK = 1u << 18,
 };
 
 extern uint32_t g_hle_quirks;
